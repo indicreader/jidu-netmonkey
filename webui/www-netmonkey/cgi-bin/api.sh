@@ -7,26 +7,60 @@ PLUGINS_DIR="$USB_BASE/plugins"
 PROFILES_DIR="$USB_BASE/profiles"
 CORE_FILE="$USB_BASE/core/core.js"
 LKG_FILE="$USB_BASE/backups/user.filter.lkg"
-PIN_FILE="$USB_BASE/.pin"
+SECRETS_DIR="${NETMONKEY_SECRETS_DIR:-/etc/netmonkey}"
+PIN_FILE="${NETMONKEY_PIN_FILE:-$SECRETS_DIR/.pin}"
+[ ! -f "$PIN_FILE" ] && [ -f "$USB_BASE/.pin" ] && PIN_FILE="$USB_BASE/.pin"
 DEV_MAP="$USB_BASE/device-pins.json"
-TOKEN_VAULT="$USB_BASE/.token_vault.json"
-TOKEN_PERSIST_MACS="$USB_BASE/.token_persistent_macs"
+TOKEN_VAULT="${NETMONKEY_TOKEN_VAULT:-$SECRETS_DIR/.token_vault.json}"
+TOKEN_PERSIST_MACS="${NETMONKEY_TOKEN_PERSIST:-$SECRETS_DIR/.token_persistent_macs}"
 LEASES_FILE="${NETMONKEY_LEASES:-/tmp/dhcp.leases}"
 BOOKS_DIR="${NETMONKEY_BOOKS_DIR:-/mnt/sda1/share/books}"
 NETMONKEY_BIN="${NETMONKEY_BIN:-/usr/local/bin/netmonkey}"
 
+is_allowed_origin() {
+    case "${1:-}" in
+        http://192.168.1.1:8090|http://192.168.1.1|http://netmonkey.lan:8090|http://netmonkey.lan) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_allowed_host() {
+    case "${1:-}" in
+        192.168.1.1:8090|192.168.1.1|netmonkey.lan:8090|netmonkey.lan|127.0.0.1:8090|localhost:8090) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+cors_headers() {
+    if [ -n "${HTTP_ORIGIN:-}" ] && is_allowed_origin "$HTTP_ORIGIN"; then
+        printf 'Access-Control-Allow-Origin: %s\r\n' "$HTTP_ORIGIN"
+        printf 'Vary: Origin\r\n'
+        printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+        printf 'Access-Control-Allow-Headers: Content-Type, Authorization, X-Netmonkey-Pin\r\n'
+    fi
+}
+
 send_json() {
     printf 'Status: %s\r\n' "$1"
-    printf 'Access-Control-Allow-Origin: *\r\n'
-    printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
-    printf 'Access-Control-Allow-Headers: Content-Type, X-Netmonkey-Pin\r\n'
+    cors_headers
     printf 'Content-Type: application/json; charset=utf-8\r\n'
     printf 'Cache-Control: no-store\r\n\r\n'
     printf '%s\n' "$2"
 }
 
+if [ -n "${HTTP_HOST:-}" ] && ! is_allowed_host "$HTTP_HOST"; then
+    send_json "403 Forbidden" '{"ok":false,"error":"Invalid Host header"}'
+    exit 0
+fi
+
 if [ "${REQUEST_METHOD:-GET}" = "OPTIONS" ]; then
-    printf 'Status: 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Netmonkey-Pin\r\n\r\n'
+    if [ -n "${HTTP_ORIGIN:-}" ] && is_allowed_origin "$HTTP_ORIGIN"; then
+        printf 'Status: 204 No Content\r\n'
+        cors_headers
+        printf '\r\n'
+    else
+        send_json "403 Forbidden" '{"ok":false,"error":"Origin not allowed"}'
+    fi
     exit 0
 fi
 
@@ -59,16 +93,37 @@ get_qparam() {
     printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1
 }
 
-# Optional LAN PIN check
-if [ -f "$PIN_FILE" ]; then
-    EXPECTED_PIN=$(tr -d '\r\n' < "$PIN_FILE")
-    if [ -n "$EXPECTED_PIN" ] && [ "${HTTP_X_NETMONKEY_PIN:-}" != "$EXPECTED_PIN" ]; then
-        send_json "403 Forbidden" '{"ok":false,"error":"Invalid or missing X-Netmonkey-Pin"}'
-        exit 0
-    fi
+# Mandatory LAN PIN check (fail closed if .pin is missing/empty or mismatched)
+if [ ! -f "$PIN_FILE" ]; then
+    send_json "403 Forbidden" '{"ok":false,"error":"Router PIN not configured"}'
+    exit 0
+fi
+EXPECTED_PIN=$(tr -d '\r\n' < "$PIN_FILE")
+REQ_PIN="${HTTP_X_NETMONKEY_PIN:-}"
+if [ -z "$REQ_PIN" ] && [ -n "${HTTP_AUTHORIZATION:-}" ]; then
+    case "$HTTP_AUTHORIZATION" in
+        "Bearer "*) REQ_PIN="${HTTP_AUTHORIZATION#Bearer }" ;;
+    esac
+fi
+if [ -z "$EXPECTED_PIN" ] || [ "$REQ_PIN" != "$EXPECTED_PIN" ]; then
+    send_json "403 Forbidden" '{"ok":false,"error":"Invalid or missing X-Netmonkey-Pin"}'
+    exit 0
 fi
 
+require_post() {
+    if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+        send_json "405 Method Not Allowed" '{"ok":false,"error":"POST required"}'
+        exit 0
+    fi
+}
+
 ACTION=$(get_qparam "action")
+
+case "$ACTION" in
+    save_plugin|toggle_plugin|delete_plugin|save_device_map|handoff_save|token_vault_save|token_persist_set|rebuild|rollback|power|harvest_delete)
+        require_post
+        ;;
+esac
 
 case "$ACTION" in
     status)
@@ -239,7 +294,9 @@ case "$ACTION" in
 
     token_vault_get)
         if [ -f "$TOKEN_VAULT" ]; then
-            printf 'Status: 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+            printf 'Status: 200 OK\r\n'
+            cors_headers
+            printf 'Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
             cat "$TOKEN_VAULT"
             printf '\n'
         else

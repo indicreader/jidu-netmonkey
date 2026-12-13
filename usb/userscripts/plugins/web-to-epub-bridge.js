@@ -86,9 +86,11 @@
       { name: "OEBPS/chapter1.xhtml", content: xhtml }
     ]);
 
+    var pin = (window.JM && window.JM.getPin) ? window.JM.getPin() : (localStorage.getItem("nm_lan_pin") || "");
     var xhr = new XMLHttpRequest();
     xhr.open("POST", "http://192.168.1.1:8090/cgi-bin/save.sh", true);
     xhr.setRequestHeader("Content-Type", "application/json");
+    if (pin) xhr.setRequestHeader("Authorization", "Bearer " + pin);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4) {
         alert(xhr.status === 200 ? "Saved EPUB to /mnt/sda1/share/books/" : "EPUB save failed (HTTP " + xhr.status + ")");

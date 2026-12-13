@@ -79,8 +79,10 @@
 
   function loadFeed(feedUrl, pillBtn) {
     if (pillBtn) pillBtn.textContent = "\u23F3 Loading RSS...";
+    var pin = (window.JM && window.JM.getPin) ? window.JM.getPin() : (localStorage.getItem("nm_lan_pin") || "");
     var xhr = new XMLHttpRequest();
     xhr.open("GET", API_URL + encodeURIComponent(feedUrl), true);
+    if (pin) xhr.setRequestHeader("Authorization", "Bearer " + pin);
     xhr.onreadystatechange = function() {
       if (xhr.readyState !== 4) return;
       if (xhr.status === 200) {

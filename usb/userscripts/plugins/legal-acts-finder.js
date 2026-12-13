@@ -99,8 +99,10 @@
     for (var j = 0; j < rBtns.length; j++) {
       rBtns[j].onclick = function() {
         var q = this.getAttribute("data-q") || "";
+        var pin = (window.JM && window.JM.getPin) ? window.JM.getPin() : (localStorage.getItem("nm_lan_pin") || "");
         var xhr = new XMLHttpRequest();
         xhr.open("GET", API_LOOKUP + encodeURIComponent(q), true);
+        if (pin) xhr.setRequestHeader("Authorization", "Bearer " + pin);
         xhr.onreadystatechange = function() {
           if (xhr.readyState === 4 && xhr.status === 200) {
             try { var r = JSON.parse(xhr.responseText); if (r && r.indiacode) openTab(r.indiacode); } catch (e) {}

@@ -5,6 +5,15 @@
   window.JM = window.JM || {};
   window.JM.tripped = window.JM.tripped || [];
   window.JM.apiBase = "http://192.168.1.1:8090/cgi-bin";
+  window.JM.getPin = function() {
+    var p = "";
+    try { p = (localStorage.getItem("nm_lan_pin") || "").trim(); } catch (e) {}
+    if (!p) {
+      p = (window.prompt("Enter NetMonkey Router PIN:") || "").trim();
+      if (p) { try { localStorage.setItem("nm_lan_pin", p); } catch (e) {} }
+    }
+    return p;
+  };
 
   function isGovPortal() {
     var h = (window.location.hostname || "").toLowerCase();
@@ -106,6 +115,8 @@
     var xhr = new XMLHttpRequest();
     xhr.open("POST", window.JM.apiBase + "/save.sh", true);
     xhr.setRequestHeader("Content-Type", "application/json");
+    var pin = window.JM.getPin ? window.JM.getPin() : "";
+    if (pin) xhr.setRequestHeader("Authorization", "Bearer " + pin);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4) {
         alert(xhr.status === 200 ? "Saved to USB (/mnt/sda1/share/books/)" : "Save failed (HTTP " + xhr.status + ")");

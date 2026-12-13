@@ -26,8 +26,24 @@ cp -f "$STAGE/router/etc/privoxy/config.template" /etc/privoxy/config
 cp -f "$STAGE/router/etc/privoxy/user.action" /etc/privoxy/user.action
 cp -f "$STAGE/router/etc/privoxy/user.filter.template" /etc/privoxy/user.filter.template
 
-echo "[3/6] Installing USB userscripts, profiles, and backup dirs..."
-mkdir -p "$USB_BASE/core" "$USB_BASE/profiles" "$USB_BASE/plugins" "$USB_BASE/backups" /mnt/sda1/share/books
+echo "[3/6] Installing USB userscripts, profiles, secrets dir, and backup dirs..."
+mkdir -p "$USB_BASE/core" "$USB_BASE/profiles" "$USB_BASE/plugins" "$USB_BASE/backups" /mnt/sda1/share/books /etc/netmonkey
+chmod 700 /etc/netmonkey
+for sf in .pin .token_vault.json .token_persistent_macs; do
+    if [ -f "$USB_BASE/$sf" ] && [ ! -f "/etc/netmonkey/$sf" ]; then
+        mv -f "$USB_BASE/$sf" "/etc/netmonkey/$sf"
+    fi
+    rm -f "$USB_BASE/$sf" 2>/dev/null || true
+    [ -f "/etc/netmonkey/$sf" ] && chmod 600 "/etc/netmonkey/$sf"
+done
+if [ ! -s /etc/netmonkey/.pin ]; then
+    head -c 8 /dev/urandom | hexdump -v -e '/1 "%02x"' > /etc/netmonkey/.pin
+    chmod 600 /etc/netmonkey/.pin
+fi
+if [ -f "$USB_BASE/backups/user.filter.lkg" ] && grep -q '__NETMONKEY_TOKEN_VAULT__' "$USB_BASE/backups/user.filter.lkg" 2>/dev/null; then
+    rm -f "$USB_BASE/backups/user.filter.lkg"
+fi
+rm -f /www-netmonkey/netmonkey-bundle.js /tmp/netmonkey.bundle.js /tmp/netmonkey.kindle.js 2>/dev/null || true
 cp -f "$STAGE/usb/userscripts/core/core.js" "$USB_BASE/core/core.js"
 cp -f "$STAGE/usb/userscripts/profiles/"*.js "$USB_BASE/profiles/"
 cp -f "$STAGE/usb/userscripts/plugins/"* "$USB_BASE/plugins/" 2>/dev/null || true

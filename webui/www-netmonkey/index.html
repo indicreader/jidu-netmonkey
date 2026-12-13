@@ -615,14 +615,45 @@
 
     function apiHeaders() {
       const h = {};
-      const pin = document.getElementById('pinInput').value.trim();
-      if (pin) h['X-Netmonkey-Pin'] = pin;
+      const el = document.getElementById('pinInput');
+      let pin = el ? el.value.trim() : '';
+      if (!pin) {
+        try { pin = (localStorage.getItem('nm_lan_pin') || '').trim(); } catch (e) {}
+        if (pin && el) el.value = pin;
+      }
+      if (pin) h['Authorization'] = 'Bearer ' + pin;
       return h;
     }
+
+    (function initPinBox() {
+      const el = document.getElementById('pinInput');
+      if (!el) return;
+      el.placeholder = 'Router PIN (required)';
+      try {
+        const saved = localStorage.getItem('nm_lan_pin') || '';
+        if (saved) el.value = saved;
+      } catch (e) {}
+      el.addEventListener('change', () => {
+        try { localStorage.setItem('nm_lan_pin', el.value.trim()); } catch (e) {}
+        loadStatus(); loadScripts(); loadTokenVault(); loadHarvest();
+      });
+    })();
 
     async function apiFetch(url, opts = {}) {
       opts.headers = Object.assign({}, apiHeaders(), opts.headers || {});
       const r = await fetch(url, opts);
+      if (r.status === 403 && !opts._retried) {
+        const entered = prompt('Enter NetMonkey Router PIN (/etc/netmonkey/.pin):', '');
+        if (entered !== null && entered.trim()) {
+          const p = entered.trim();
+          const el = document.getElementById('pinInput');
+          if (el) el.value = p;
+          try { localStorage.setItem('nm_lan_pin', p); } catch (e) {}
+          opts._retried = true;
+          opts.headers['Authorization'] = 'Bearer ' + p;
+          return apiFetch(url, opts);
+        }
+      }
       return await r.json();
     }
 

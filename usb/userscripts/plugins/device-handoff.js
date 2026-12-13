@@ -6,9 +6,11 @@
     var docH = Math.max(document.documentElement.scrollHeight || 1, document.body ? document.body.scrollHeight : 1);
     var ratio = Math.min(1, Math.max(0, (window.pageYOffset || document.documentElement.scrollTop || 0) / docH));
     var snippet = ((document.body && document.body.innerText) ? document.body.innerText : "").replace(/\s+/g, " ").trim().slice(0, 140);
+    var pin = (window.JM && window.JM.getPin) ? window.JM.getPin() : (localStorage.getItem("nm_lan_pin") || "");
     var xhr = new XMLHttpRequest();
     xhr.open("POST", apiBase + "?action=handoff_save", true);
     xhr.setRequestHeader("Content-Type", "application/json");
+    if (pin) xhr.setRequestHeader("Authorization", "Bearer " + pin);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4) {
         alert(xhr.status === 200 ? "Teleported! Open another LAN device to resume." : "Teleport failed");
@@ -18,8 +20,12 @@
   }
 
   function checkHandoff() {
+    var pin = "";
+    try { pin = (localStorage.getItem("nm_lan_pin") || "").trim(); } catch (e) {}
+    if (!pin) return;
     var xhr = new XMLHttpRequest();
     xhr.open("GET", apiBase + "?action=handoff_load", true);
+    xhr.setRequestHeader("Authorization", "Bearer " + pin);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4 && xhr.status === 200) {
         try {

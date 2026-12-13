@@ -145,11 +145,10 @@ function updateDiag() {
 
   var tks = document.getElementById('tokenStats');
   if (tks) {
-    var hasVault = typeof window.__NETMONKEY_TOKEN_VAULT__ === 'object' && window.__NETMONKEY_TOKEN_VAULT__ !== null;
-    var domainCount = hasVault ? Object.keys(window.__NETMONKEY_TOKEN_VAULT__).length : 0;
+    var hasVault = typeof window.__NETMONKEY_TOKEN_VAULT__ !== 'undefined';
     tks.innerHTML =
-      '<span class="badge ' + (hasVault ? 'ok' : 'bad') + '">Vault: ' + (hasVault ? 'Injected' : 'Missing') + '</span>' +
-      '<span class="badge ok">Domains Configured: ' + domainCount + '</span>';
+      '<span class="badge ' + (!hasVault ? 'ok' : 'bad') + '">Bundle: ' + (!hasVault ? 'Clean (No Tokens Embedded)' : 'LEAKED TOKEN VAULT!') + '</span>' +
+      '<span class="badge ok">Storage: Router /etc/netmonkey + Violentmonkey GM_getValue</span>';
   }
 }
 setTimeout(updateDiag, 900);

@@ -95,8 +95,7 @@
         return (v && typeof v === 'object') ? v : {};
       } catch (e) { return {}; }
     }
-    return (window.__NETMONKEY_TOKEN_VAULT__ && typeof window.__NETMONKEY_TOKEN_VAULT__ === 'object')
-      ? window.__NETMONKEY_TOKEN_VAULT__ : {};
+    return {};
   }
 
   function findEntry(vault) {
@@ -135,13 +134,26 @@
     } catch (e) {}
   }
 
+  function getStoredPin() {
+    if (isVM && typeof GM_getValue === 'function') {
+      try {
+        var gp = GM_getValue('nm_lan_pin', '');
+        if (gp) return String(gp).trim();
+      } catch (e) {}
+    }
+    try { return (localStorage.getItem('nm_lan_pin') || '').trim(); } catch (e) { return ''; }
+  }
+
   function probeRouterMode(cb) {
     var url = 'http://192.168.1.1:8090/cgi-bin/api.sh?action=token_device_mode';
+    var pin = getStoredPin();
+    if (!pin) { cb(false, 'lan-only'); return; }
     if (isVM && typeof GM_xmlhttpRequest === 'function') {
       try {
         GM_xmlhttpRequest({
           method: 'GET',
           url: url,
+          headers: { 'Authorization': 'Bearer ' + pin },
           timeout: 1200,
           onload: function (res) {
             try {
@@ -159,7 +171,9 @@
     if (typeof fetch === 'function') {
       var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       var t = ctrl ? setTimeout(function () { ctrl.abort(); }, 1000) : null;
-      fetch(url, ctrl ? { signal: ctrl.signal } : {})
+      var opts = { headers: { 'Authorization': 'Bearer ' + pin } };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(url, opts)
         .then(function (r) { return r.json(); })
         .then(function (d) { if (t) clearTimeout(t); cb(!!(d && d.ok), (d && d.mode) || 'lan-only'); })
         .catch(function () { if (t) clearTimeout(t); cb(false, 'lan-only'); });

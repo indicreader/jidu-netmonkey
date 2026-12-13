@@ -42,9 +42,11 @@
   function saveToUsb(pdfUrl, label, btn) {
     var orig = btn ? btn.textContent : "";
     if (btn) btn.textContent = "⏳";
+    var pin = (window.JM && window.JM.getPin) ? window.JM.getPin() : (localStorage.getItem("nm_lan_pin") || "");
     var xhr = new XMLHttpRequest();
     xhr.open("POST", SAVE_URL, true);
     xhr.setRequestHeader("Content-Type", "application/json");
+    if (pin) xhr.setRequestHeader("Authorization", "Bearer " + pin);
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4 && btn) {
         btn.textContent = (xhr.status === 200) ? "✅ USB" : "❌ Err";

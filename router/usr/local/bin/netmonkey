@@ -238,14 +238,10 @@ window.__jmMatchUrl = function(href, inc, exc) {
 };
 EOF
 
-    # Inject Adult-LAN Session Token Vault (chmod 600 on USB) if present
-    TOKEN_VAULT="$USB_BASE/.token_vault.json"
-    if [ -s "$TOKEN_VAULT" ]; then
-        printf 'window.__NETMONKEY_TOKEN_VAULT__ = ' >> "$BUNDLE_JS"
-        cat "$TOKEN_VAULT" >> "$BUNDLE_JS"
-        printf ';\n' >> "$BUNDLE_JS"
-    else
-        printf 'window.__NETMONKEY_TOKEN_VAULT__ = {};\n' >> "$BUNDLE_JS"
+    # Never embed token vaults in any bundle; purge stale LKG containing tokens
+    if [ -f "$LKG_FILTER" ] && grep -q '__NETMONKEY_TOKEN_VAULT__' "$LKG_FILTER" 2>/dev/null; then
+        rm -f "$LKG_FILTER"
+        log_msg "Purged stale LKG filter containing token vault"
     fi
 
     if [ -f "$USB_BASE/core/core.js" ]; then
@@ -334,15 +330,6 @@ EOF
     KINDLE_JS="/tmp/netmonkey.kindle.js"
     : > "$KINDLE_JS"
     printf 'if (window.__jm_boot) { return; }\nwindow.__jm_boot = true;\nwindow.JM = window.JM || {};\nwindow.JM.tripped = window.JM.tripped || [];\n' >> "$KINDLE_JS"
-    # Inject Adult-LAN Session Token Vault (chmod 600 on USB) if present
-    TOKEN_VAULT="$USB_BASE/.token_vault.json"
-    if [ -s "$TOKEN_VAULT" ]; then
-        printf 'window.__NETMONKEY_TOKEN_VAULT__ = ' >> "$BUNDLE_JS"
-        cat "$TOKEN_VAULT" >> "$BUNDLE_JS"
-        printf ';\n' >> "$BUNDLE_JS"
-    else
-        printf 'window.__NETMONKEY_TOKEN_VAULT__ = {};\n' >> "$BUNDLE_JS"
-    fi
 
     if [ -f "$USB_BASE/core/core.js" ]; then
         cat "$USB_BASE/core/core.js" >> "$KINDLE_JS"
