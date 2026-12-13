@@ -240,7 +240,7 @@
 
   function scanAndClean() {
     if (skipNag || !enabled || !document.body) return;
-    var sel = 'dialog, [role="dialog"], [aria-modal="true"], #credential_picker_container, iframe[src*="accounts.google.com/gsi"], [class*="login"], [class*="signin"], [class*="modal"], [id*="login"], [id*="modal"]';
+    var sel = 'dialog, [role="dialog"], [aria-modal="true"], #credential_picker_container, iframe[src*="accounts.google.com/gsi"], [class*="login"], [class*="signin"], [class*="modal"], [id*="login"], [id*="modal"], [class*="qr"], [id*="qr"], [class*="app"], [id*="app"], [class*="nudge"], [class*="popup"], [class*="banner"], [class*="whatsapp"], [class*="telegram"], [id*="onesignal"], [class*="izooto"], aside';
     var nodes = document.querySelectorAll(sel);
     var lim = Math.min(nodes.length, 120);
     var hidAny = false;
