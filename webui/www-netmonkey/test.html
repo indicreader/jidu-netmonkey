@@ -113,8 +113,26 @@
 
   <div class="card">
     <h2>9. Session Token Injector Fixture (<code>token-injector.user.js</code>)</h2>
-    <p>Shows whether <code>window.__NETMONKEY_TOKEN_VAULT__</code> is loaded for Adult LAN devices:</p>
+    <p>Shows whether <code>window.__NETMONKEY_TOKEN_VAULT__</code> is stripped from the bundle:</p>
     <div id="tokenStats"><span class="badge">Checking token vault...</span></div>
+  </div>
+
+  <div class="card">
+    <h2>10. Web Toolkit &amp; Sticky QR Nag Fixtures (<code>web-toolkit.user.js</code> + <code>turbo-nag-shield.js</code>)</h2>
+    <p>Tests all Web Toolkit modules &amp; sticky QR-code nag removal:</p>
+    <ul>
+      <li>Tracker Stripper: <a id="wtTrackerLink" href="https://example.com/article?utm_source=test&fbclid=123&gclid=456&keep=1">Tracked Link (should keep only <code>?keep=1</code>)</a></li>
+      <li>New-Tab Fixer: <a href="/dinner.html" target="_blank">Local Dinner Page (<code>target="_blank"</code> opens in current tab)</a></li>
+      <li>Study (select <code>governance</code> for Term Explainer, or open <strong>Topics</strong> / <strong>Notes</strong> / <strong>Reader</strong>): Constitutional governance, RBI monetary policy, and ISRO satellite updates.</li>
+    </ul>
+    <div style="margin:8px 0;">
+      <button type="button" onclick="var c=document.createElement('canvas');c.width=32;c.height=32;c.toDataURL();">Trigger Canvas Fingerprint Test</button>
+    </div>
+    <iframe id="wtEmbedTest" src="https://www.youtube.com/embed/dQw4w9WgXcQ" width="300" height="90" title="YouTube Embed Test"></iframe>
+    <div id="qrNagTest" class="qr-code-popup" style="position:fixed;bottom:80px;left:20px;width:160px;height:100px;background:#fee2e2;border:2px solid #dc2626;padding:8px;border-radius:8px;z-index:998;">
+      <strong>Scan QR Code</strong><br>Download App
+    </div>
+    <div id="wtDiagStats" style="margin-top:8px;"><span class="badge">Checking Web Toolkit...</span></div>
   </div>
 </div>
 
@@ -149,6 +167,21 @@ function updateDiag() {
     tks.innerHTML =
       '<span class="badge ' + (!hasVault ? 'ok' : 'bad') + '">Bundle: ' + (!hasVault ? 'Clean (No Tokens Embedded)' : 'LEAKED TOKEN VAULT!') + '</span>' +
       '<span class="badge ok">Storage: Router /etc/netmonkey + Violentmonkey GM_getValue</span>';
+  }
+
+  var wts = document.getElementById('wtDiagStats');
+  if (wts) {
+    var hasWt = !!(window.WT && document.getElementById('wt-ui-host'));
+    var tLink = document.getElementById('wtTrackerLink');
+    var stripped = tLink && tLink.href.indexOf('utm_') === -1 && tLink.href.indexOf('keep=1') !== -1;
+    var qrEl = document.getElementById('qrNagTest');
+    var qrHidden = qrEl && getComputedStyle(qrEl).display === 'none';
+    var embedBlocked = !document.getElementById('wtEmbedTest');
+    wts.innerHTML =
+      '<span class="badge ' + (hasWt ? 'ok' : 'bad') + '">WT UI: ' + (hasWt ? 'Mounted' : 'Missing') + '</span>' +
+      '<span class="badge ' + (stripped ? 'ok' : 'bad') + '">Trackers: ' + (stripped ? 'Stripped' : 'Unchanged') + '</span>' +
+      '<span class="badge ' + (embedBlocked ? 'ok' : 'bad') + '">Embed: ' + (embedBlocked ? 'Blocked' : 'Loaded') + '</span>' +
+      '<span class="badge ' + (qrHidden ? 'ok' : 'bad') + '">QR Nag: ' + (qrHidden ? 'Hidden' : 'Visible') + '</span>';
   }
 }
 setTimeout(updateDiag, 900);
