@@ -2,6 +2,14 @@
 
 Offline-first, zero-flash-wear, modular network-level userscript injector and device-specific web optimizer for OpenWrt (`JIDU6811`, `192.168.1.1`) paired with `/mnt/sda1`.
 
+## Screenshots
+
+### Control Board (`:8090`)
+![NetMonkey Control Board](screenshots/control-board.png)
+
+### Live Script Test Lab (`/test.html` & Top-Left Options Menu)
+![NetMonkey Test Lab](screenshots/test-lab.png)
+
 ## Architecture
 - **HTTP Intercept & Proxy:** `table inet netmonkey` (`nftables`) redirects LAN HTTP (`tcp dport 80`) to Privoxy (`8118`) while excluding RFC1918, loopback, and link-local destinations.
 - **Zero Flash Wear:** All scripts, profiles, plugins, and Last-Known-Good (`LKG`) backups live on `/mnt/sda1/share/userscripts/`. `/etc/privoxy/` stays under 15 KB. Memory swap uses `zram-swap` only.
