@@ -11,13 +11,10 @@ log_health() {
     logger -t router-health "$1" 2>/dev/null || true
 }
 
-# 1. Reclaim clean page/slab caches only if MemAvailable drops below ~44 MB
+# 1. Warn on low MemAvailable without forced drop_caches (let Linux reclaim caches naturally)
 avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
 if [ "${avail_kb:-0}" -gt 0 ] && [ "$avail_kb" -lt "$MIN_AVAIL_KB" ]; then
-    sync
-    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
-    new_avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
-    log_health "Low MemAvailable (${avail_kb}KB < ${MIN_AVAIL_KB}KB); dropped caches -> ${new_avail}KB"
+    log_health "WARNING: Low MemAvailable (${avail_kb}KB < ${MIN_AVAIL_KB}KB)"
 fi
 
 # 2. Ensure core DNS services are alive
