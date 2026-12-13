@@ -424,7 +424,21 @@ cmd_rollback() {
     fi
 }
 
+DINNER_STATE="/tmp/dinner_pause.json"
+DINNER_PUBLIC="/tmp/dinner-status.json"
+
+dinner_check_expiry() {
+    [ -f "$DINNER_STATE" ] || return 0
+    now_ts=$(date +%s)
+    until_ts=$(sed -n 's/.*"until":\([0-9]*\).*/\1/p' "$DINNER_STATE" | head -n 1)
+    if [ -n "$until_ts" ] && [ "$now_ts" -ge "$until_ts" ] 2>/dev/null; then
+        log_msg "Dinner pause timer expired; restoring internet"
+        cmd_dinner_resume >/dev/null 2>&1 || true
+    fi
+}
+
 cmd_healthcheck() {
+    dinner_check_expiry
     # Fail-open watchdog: if Privoxy process is dead or port 8118 hangs (>2s), tear down nftables & rollback
     if [ ! -f "$STATE_FLAG" ]; then
         exit 0
@@ -695,6 +709,86 @@ cmd_detect_bands() {
     rm -f "$TMP_24" "$TMP_5G" "$TMP_ROWS"
 }
 
+cmd_dinner_resume() {
+    nft delete table inet dinner_pause 2>/dev/null || true
+    rm -f "$DINNER_STATE" "$DINNER_PUBLIC"
+    log_msg "Dinner pause cleared; internet restored"
+    printf '{"ok":true,"active":false}\n'
+}
+
+cmd_dinner_status() {
+    dinner_check_expiry
+    if [ -f "$DINNER_STATE" ] && nft list table inet dinner_pause >/dev/null 2>&1; then
+        cat "$DINNER_STATE"
+    else
+        rm -f "$DINNER_STATE" "$DINNER_PUBLIC"
+        printf '{"ok":true,"active":false,"macs":[],"until":0,"minutes":30,"message":""}\n'
+    fi
+}
+
+cmd_dinner_pause() {
+    minutes="${1:-30}"
+    msg="${2:-Dinner is ready! Internet is paused — please come to the table.}"
+    shift 2 2>/dev/null || shift $#
+
+    case "$minutes" in
+        ''|*[!0-9]*) minutes=30 ;;
+    esac
+    [ "$minutes" -lt 1 ] && minutes=1
+    [ "$minutes" -gt 240 ] && minutes=240
+
+    mac_list=""
+    mac_json=""
+    for raw_m in "$@"; do
+        m=$(printf '%s' "$raw_m" | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+        case "$m" in
+            [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+                mac_list="${mac_list:+$mac_list, }$m"
+                mac_json="${mac_json:+$mac_json,}\"$m\""
+                ;;
+        esac
+    done
+
+    if [ -z "$mac_list" ]; then
+        err_msg "No valid MAC addresses provided for dinner_pause"
+        printf '{"ok":false,"error":"Select at least one valid device MAC"}\n'
+        return 1
+    fi
+
+    now_ts=$(date +%s)
+    until_ts=$((now_ts + minutes * 60))
+    safe_msg=$(printf '%s' "$msg" | tr '\r\n' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g')
+
+    nft delete table inet dinner_pause 2>/dev/null || true
+    nft -f - <<EOF
+table inet dinner_pause {
+    set paused_macs {
+        type ether_addr
+        elements = { $mac_list }
+    }
+    chain forward {
+        type filter hook forward priority -5; policy accept;
+        ether saddr @paused_macs meta l4proto tcp reject with tcp reset
+        ether saddr @paused_macs reject with icmpx type admin-prohibited
+    }
+}
+EOF
+
+    # Evict any offloaded already-open IPv4/IPv6 flows so they hit forward priority -5 immediately
+    if nft list table inet fw4 2>/dev/null | grep -q 'flowtable ft'; then
+        fw4 reload >/dev/null 2>&1 || true
+    fi
+
+    printf '{"ok":true,"active":true,"macs":[%s],"until":%s,"minutes":%s,"message":"%s"}\n' \
+        "$mac_json" "$until_ts" "$minutes" "$safe_msg" > "$DINNER_STATE"
+    printf '{"active":true,"until":%s,"minutes":%s,"message":"%s"}\n' \
+        "$until_ts" "$minutes" "$safe_msg" > "$DINNER_PUBLIC"
+    ln -sf "$DINNER_PUBLIC" /www-netmonkey/dinner-status.json 2>/dev/null || true
+
+    log_msg "Dinner pause active for $minutes min ($mac_list)"
+    cat "$DINNER_STATE"
+}
+
 case "${1:-}" in
     on) cmd_on ;;
     off) cmd_off ;;
@@ -705,8 +799,11 @@ case "${1:-}" in
     cert-gen) cmd_cert_gen ;;
     enable-https) cmd_enable_https ;;
     detect-bands) cmd_detect_bands ;;
+    dinner-pause) shift; cmd_dinner_pause "$@" ;;
+    dinner-resume) cmd_dinner_resume ;;
+    dinner-status) cmd_dinner_status ;;
     *)
-        echo "Usage: netmonkey {on|off|status|rebuild|healthcheck|rollback|cert-gen|enable-https|detect-bands}"
+        echo "Usage: netmonkey {on|off|status|rebuild|healthcheck|rollback|cert-gen|enable-https|detect-bands|dinner-pause|dinner-resume|dinner-status}"
         exit 1
         ;;
 esac

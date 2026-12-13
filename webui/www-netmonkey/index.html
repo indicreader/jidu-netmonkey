@@ -494,10 +494,21 @@
         <span>Connected Devices &amp; Profile Mapper</span>
         <button onclick="saveDeviceMap()">Save Profile Map</button>
       </h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px;padding:10px 12px;background:rgba(15,23,42,0.55);border:1px solid #334155;border-radius:10px;">
+        <span style="font-weight:700;">🍽️ Call to dinner:</span>
+        <input id="dinnerMinutes" type="number" min="1" max="240" value="30" style="width:72px;" title="Minutes before auto-resume">
+        <span class="meta">min</span>
+        <input id="dinnerMessage" type="text" value="Dinner is ready! Internet is paused — please come to the table." style="flex:1;min-width:200px;" placeholder="Message on local dinner page">
+        <button class="btn-off" onclick="callToDinner()">🍽️ Call to dinner</button>
+        <button class="btn-on" onclick="resumeDinner()">▶ Resume</button>
+        <span id="dinnerBadge" class="badge">Active: No</span>
+        <a href="/dinner.html" target="_blank" style="font-size:12px;color:#38bdf8;">Local Page ↗</a>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
+              <th style="width:32px;"><input type="checkbox" id="dinnerSelectAll" onchange="toggleDinnerAll(this.checked)" title="Select all devices"></th>
               <th>Hostname</th>
               <th>IP Address</th>
               <th>MAC Address</th>
@@ -709,6 +720,10 @@
     `;
         const tp = await apiFetch('/cgi-bin/api.sh?action=token_persist_get').catch(() => ({ macs: [] }));
         const persistSet = new Set((tp.macs || []).map(m => String(m).toLowerCase()));
+        const ds = await apiFetch('/cgi-bin/api.sh?action=dinner_status').catch(() => ({ active: false, macs: [] }));
+        updateDinnerUi(ds);
+        const pausedSet = new Set((ds.macs || []).map(m => String(m).toLowerCase()));
+        const prevChecked = new Set(Array.from(document.querySelectorAll('.dinner-chk:checked')).map(el => el.value.toLowerCase()));
         const tbody = document.getElementById('deviceBody');
         tbody.innerHTML = '';
         const opts = ['Auto', 'kindle', 'jio-stb', 'mobile', 'desktop', 'Direct Bypass'];
@@ -719,11 +734,70 @@
           const bandVal = dev.band || 'LAN/Repeater';
           const bandCls = (bandVal === '5G') ? 'band5' : ((bandVal === '2.4G') ? 'band24' : 'bandlan');
           const randBadge = dev.randomizedMac ? ' <span class="badge" title="Locally-administered randomized MAC">Rand MAC</span>' : '';
-          const isKeep = persistSet.has(String(dev.mac || '').toLowerCase());
-          tr.innerHTML = `<td>${dev.hostname || dev.host || '*'}</td><td><code>${dev.ip}</code></td><td><code>${dev.mac}</code>${randBadge}</td><td><span class="badge ${bandCls}">${bandVal}</span></td><td><span class="meta">${dev.detectionReason || 'Default'}</span></td><td><select data-mac="${dev.mac}" onchange="saveDeviceMap()">${selHtml}</select></td><td><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" ${isKeep ? 'checked' : ''} onchange="toggleTokenPersist('${dev.mac}', this.checked)"> <span>${isKeep ? 'Own/Family (Keep)' : 'LAN-Only'}</span></label></td>`;
+          const macLow = String(dev.mac || '').toLowerCase();
+          const isKeep = persistSet.has(macLow);
+          const isPaused = pausedSet.has(macLow);
+          const isChecked = prevChecked.has(macLow) || isPaused;
+          const pauseBadge = isPaused ? ' <span class="badge bad">Paused</span>' : '';
+          tr.innerHTML = `<td><input type="checkbox" class="dinner-chk" value="${dev.mac}" ${isChecked ? 'checked' : ''}></td><td>${dev.hostname || dev.host || '*'}${pauseBadge}</td><td><code>${dev.ip}</code></td><td><code>${dev.mac}</code>${randBadge}</td><td><span class="badge ${bandCls}">${bandVal}</span></td><td><span class="meta">${dev.detectionReason || 'Default'}</span></td><td><select data-mac="${dev.mac}" onchange="saveDeviceMap()">${selHtml}</select></td><td><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" ${isKeep ? 'checked' : ''} onchange="toggleTokenPersist('${dev.mac}', this.checked)"> <span>${isKeep ? 'Own/Family (Keep)' : 'LAN-Only'}</span></label></td>`;
           tbody.appendChild(tr);
         });
       } catch (e) { showLog('Failed to load status: ' + e); }
+    }
+
+    let _dinnerUntil = 0;
+    function updateDinnerUi(ds) {
+      const badge = document.getElementById('dinnerBadge');
+      if (!badge) return;
+      if (ds && ds.active && ds.until) {
+        _dinnerUntil = Number(ds.until);
+        const rem = Math.max(0, _dinnerUntil - Math.floor(Date.now() / 1000));
+        const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+        const ss = String(rem % 60).padStart(2, '0');
+        badge.className = 'badge bad';
+        badge.textContent = `Paused (${(ds.macs || []).length} dev · ${mm}:${ss})`;
+      } else {
+        _dinnerUntil = 0;
+        badge.className = 'badge ok';
+        badge.textContent = 'Internet Active';
+      }
+    }
+
+    setInterval(() => {
+      if (_dinnerUntil > 0) {
+        const badge = document.getElementById('dinnerBadge');
+        const rem = Math.max(0, _dinnerUntil - Math.floor(Date.now() / 1000));
+        if (rem <= 0) { loadStatus(); return; }
+        if (badge) {
+          const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+          const ss = String(rem % 60).padStart(2, '0');
+          badge.textContent = badge.textContent.replace(/\d{2}:\d{2}\)$/, `${mm}:${ss})`);
+        }
+      }
+    }, 1000);
+
+    function toggleDinnerAll(checked) {
+      document.querySelectorAll('.dinner-chk').forEach(el => { el.checked = checked; });
+    }
+
+    async function callToDinner() {
+      const macs = Array.from(document.querySelectorAll('.dinner-chk:checked')).map(el => el.value);
+      if (!macs.length) { alert('Select at least one device in the table first.'); return; }
+      const minutes = parseInt(document.getElementById('dinnerMinutes').value || '30', 10) || 30;
+      const message = (document.getElementById('dinnerMessage').value || '').trim();
+      const d = await apiFetch('/cgi-bin/api.sh?action=dinner_pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ macs, minutes, message })
+      });
+      if (d.ok) { showLog(`Call to dinner active for ${d.minutes} min (${(d.macs || []).length} device(s)). Local page: http://192.168.1.1:8090/dinner.html`); loadStatus(); }
+      else alert(d.error || 'Failed to pause devices');
+    }
+
+    async function resumeDinner() {
+      const d = await apiFetch('/cgi-bin/api.sh?action=dinner_resume', { method: 'POST' });
+      if (d.ok) { showLog('Dinner pause cleared; internet restored.'); loadStatus(); }
+      else alert(d.error || 'Failed to resume');
     }
 
     async function toggleTokenPersist(mac, keep) {

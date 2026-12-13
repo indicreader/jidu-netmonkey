@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Call to Dinner — NetMonkey</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, #1e293b 0%, #0f172a 70%);
+      color: #f8fafc; padding: 24px;
+    }
+    .card {
+      max-width: 520px; width: 100%; background: rgba(15, 23, 42, 0.9);
+      border: 1px solid #334155; border-radius: 18px; padding: 32px 28px;
+      text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+    }
+    .icon { font-size: 56px; line-height: 1; margin-bottom: 14px; }
+    h1 { margin: 0 0 12px; font-size: 1.75rem; color: #fbbf24; }
+    p.msg { font-size: 1.1rem; line-height: 1.55; color: #e2e8f0; margin: 0 0 22px; }
+    .timer {
+      display: inline-block; padding: 10px 20px; border-radius: 999px;
+      background: #1e293b; border: 1px solid #475569;
+      font-size: 1.3rem; font-weight: 700; font-variant-numeric: tabular-nums; color: #38bdf8;
+    }
+    .note { margin-top: 20px; font-size: 0.85rem; color: #94a3b8; line-height: 1.45; }
+    .ok h1 { color: #34d399; }
+    .ok .timer { color: #34d399; border-color: #065f46; background: #064e3b33; }
+  </style>
+</head>
+<body>
+  <main id="card" class="card">
+    <div class="icon" id="icon">🍽️</div>
+    <h1 id="title">Call to Dinner</h1>
+    <p class="msg" id="message">Checking router status...</p>
+    <div class="timer" id="timer">--:--</div>
+    <p class="note">Local router pages remain reachable while internet access is paused. HTTPS websites cannot redirect here automatically.</p>
+  </main>
+  <script>
+    let untilTs = 0;
+    function fmt(sec) {
+      if (sec <= 0) return '00:00';
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    }
+    function renderTick() {
+      const timerEl = document.getElementById('timer');
+      if (!untilTs) return;
+      const rem = Math.max(0, untilTs - Math.floor(Date.now() / 1000));
+      timerEl.textContent = rem > 0 ? ('Resumes in ' + fmt(rem)) : 'Resuming...';
+    }
+    async function loadDinner() {
+      const card = document.getElementById('card');
+      const title = document.getElementById('title');
+      const msg = document.getElementById('message');
+      const icon = document.getElementById('icon');
+      const timerEl = document.getElementById('timer');
+      try {
+        const r = await fetch('/dinner-status.json?_=' + Date.now(), { cache: 'no-store' });
+        if (r.ok) {
+          const d = await r.json();
+          if (d && d.active) {
+            card.className = 'card';
+            icon.textContent = '🍽️';
+            title.textContent = 'Call to Dinner';
+            msg.textContent = d.message || 'Dinner is ready! Internet is paused — please come to the table.';
+            untilTs = Number(d.until || 0);
+            renderTick();
+            return;
+          }
+        }
+      } catch (e) {}
+      untilTs = 0;
+      card.className = 'card ok';
+      icon.textContent = '✅';
+      title.textContent = 'Internet Active';
+      msg.textContent = 'No dinner pause is currently active.';
+      timerEl.textContent = 'Online';
+    }
+    loadDinner();
+    setInterval(renderTick, 1000);
+    setInterval(loadDinner, 15000);
+  </script>
+</body>
+</html>

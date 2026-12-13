@@ -120,7 +120,7 @@ require_post() {
 ACTION=$(get_qparam "action")
 
 case "$ACTION" in
-    save_plugin|toggle_plugin|delete_plugin|save_device_map|handoff_save|token_vault_save|token_persist_set|rebuild|rollback|power|harvest_delete)
+    save_plugin|toggle_plugin|delete_plugin|save_device_map|handoff_save|token_vault_save|token_persist_set|rebuild|rollback|power|harvest_delete|dinner_pause|dinner_resume)
         require_post
         ;;
 esac
@@ -501,6 +501,38 @@ UCEOF
         else
             send_json "500 Internal Server Error" '{"ok":false,"error":"Failed to parse XML"}'
         fi
+        ;;
+
+    dinner_status)
+        OUT_JSON=$(/usr/local/bin/netmonkey dinner-status 2>/dev/null || printf '{"ok":true,"active":false,"macs":[],"until":0,"minutes":30,"message":""}')
+        send_json "200 OK" "$OUT_JSON"
+        ;;
+
+    dinner_pause)
+        BODY=""
+        if [ -n "${CONTENT_LENGTH:-}" ] && [ "${CONTENT_LENGTH}" -gt 0 ] 2>/dev/null; then
+            BODY=$(dd bs=1 count="${CONTENT_LENGTH:-0}" 2>/dev/null)
+        else
+            BODY=$(cat)
+        fi
+        D_ARGS=$(BODY_JSON="$BODY" ucode -e '
+            let d = json(getenv("BODY_JSON") || "{}");
+            let mins = int(d.minutes || 30);
+            let msg = replace("" + (d.message || "Dinner is ready! Internet is paused — please come to the table."), /[\r\n]+/g, " ");
+            let macs = (type(d.macs) == "array") ? d.macs : [];
+            printf("%d\n%s\n", mins, msg);
+            for (let m in macs) printf("%s\n", m);
+        ' 2>/dev/null || true)
+        D_MINS=$(printf '%s\n' "$D_ARGS" | sed -n '1p')
+        D_MSG=$(printf '%s\n' "$D_ARGS" | sed -n '2p')
+        D_MACS=$(printf '%s\n' "$D_ARGS" | sed -n '3,$p' | tr '\n' ' ')
+        OUT_JSON=$(/usr/local/bin/netmonkey dinner-pause "$D_MINS" "$D_MSG" $D_MACS 2>/dev/null || printf '{"ok":false,"error":"Failed to pause"}')
+        send_json "200 OK" "$OUT_JSON"
+        ;;
+
+    dinner_resume)
+        OUT_JSON=$(/usr/local/bin/netmonkey dinner-resume 2>/dev/null || printf '{"ok":false,"error":"Failed to resume"}')
+        send_json "200 OK" "$OUT_JSON"
         ;;
 
     *)
