@@ -137,6 +137,21 @@
     return false;
   }
 
+  var STICKY_NAG_RE = /qr[-_]?code|scan\s*(to|the)?\s*qr|download\s*(the\s*)?app|get\s*(the\s*)?app|open\s*in\s*app|whatsapp\s*channel|join\s*telegram|izooto|onesignal|app[-_]?nudge|smartbanner/i;
+
+  function isStickyWidgetNag(el, style, rect) {
+    var pos = style.position;
+    if (pos !== 'fixed' && pos !== 'sticky') return false;
+    if (rect.width < 80 || rect.height < 80 || rect.width > 560 || rect.height > 560) return false;
+    var sig = (el.id || '') + ' ' + (el.className || '');
+    var imgs = el.querySelectorAll ? el.querySelectorAll('img, svg') : [];
+    for (var k = 0; k < imgs.length && k < 4; k++) {
+      sig += ' ' + (imgs[k].getAttribute('src') || '') + ' ' + (imgs[k].getAttribute('alt') || '') + ' ' + (imgs[k].className || '');
+    }
+    var txt = (el.innerText || '').slice(0, 240);
+    return STICKY_NAG_RE.test(sig + ' ' + txt);
+  }
+
   function isOverlayCandidate(el) {
     if (!el || el.nodeType !== 1 || el.getAttribute('data-nag-bypassed') === '1') return false;
     if (el.id === 'nm-nag-pill' || el.id === 'jm-host') return false;
@@ -158,6 +173,7 @@
     if (!isDialog && !(pos === 'fixed' || pos === 'sticky' || zIndex >= 50)) return false;
 
     var rect = el.getBoundingClientRect();
+    if (isStickyWidgetNag(el, style, rect)) return true;
     if (rect.width < 180 || rect.height < 100) return false;
 
     var text = (el.innerText || '').replace(/^\s+|\s+$/g, '');
