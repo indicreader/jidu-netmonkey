@@ -463,8 +463,8 @@
         <span class="controls">
           <button class="btn-warn" onclick="resetSafetyValve()">Reset Safety Valve</button>
           <button class="btn-primary" onclick="openStudio()">+ New Plugin</button>
-          <button class="btn-primary" onclick="document.getElementById('uploadJsInput').click()">Upload .js</button>
-          <input type="file" id="uploadJsInput" accept=".js,.user.js" multiple style="display:none"
+          <button class="btn-primary" onclick="document.getElementById('uploadJsInput').click()">Upload .js / .crx / .xpi</button>
+          <input type="file" id="uploadJsInput" accept=".js,.user.js,.crx,.xpi" multiple style="display:none"
             onchange="handleJsUpload(this.files)">
           <a href="/netmonkey-bridge.user.js" target="_blank" style="text-decoration:none;"><button type="button"
               title="1-click install in Violentmonkey so NetMonkey plugins also run on HTTPS sites">HTTPS
@@ -919,8 +919,34 @@
       if (!files.length) return;
       let uploaded = 0;
       for (const file of files) {
-        if (!file.name.toLowerCase().endsWith('.js')) {
-          showLog('Skipped non-.js file: ' + file.name);
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.crx') || lower.endsWith('.xpi')) {
+          const buf = await file.arrayBuffer();
+          let d = await apiFetch('/cgi-bin/api.sh?action=save_ext&name=' + encodeURIComponent(file.name), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: buf
+          });
+          if (d && d.warning) {
+            const reasons = (d.reasons || []).join(', ');
+            const okForce = confirm('⚠️ Extension Compatibility Warning for "' + file.name + '":\n\nUses privileged browser APIs (' + reasons + ') that cannot run via NetMonkey HTTP injection. Install it directly in Chrome/Firefox instead.\n\nExtract content scripts anyway?');
+            if (!okForce) { showLog('Skipped privileged extension: ' + file.name + ' (' + reasons + ')'); continue; }
+            d = await apiFetch('/cgi-bin/api.sh?action=save_ext&force=1&name=' + encodeURIComponent(file.name), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: buf
+            });
+          }
+          if (d.ok || d.status === 'ok') {
+            uploaded++;
+            showLog('Extracted & installed extension: ' + (d.file || file.name));
+          } else {
+            alert((d.error || 'Extension upload failed') + ': ' + file.name);
+          }
+          continue;
+        }
+        if (!lower.endsWith('.js')) {
+          showLog('Skipped unsupported file: ' + file.name);
           continue;
         }
         const content = await readFileAsText(file);

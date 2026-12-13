@@ -120,7 +120,7 @@ require_post() {
 ACTION=$(get_qparam "action")
 
 case "$ACTION" in
-    save_plugin|toggle_plugin|delete_plugin|save_device_map|handoff_save|token_vault_save|token_persist_set|rebuild|rollback|power|harvest_delete|dinner_pause|dinner_resume)
+    save_plugin|save_ext|toggle_plugin|delete_plugin|save_device_map|handoff_save|token_vault_save|token_persist_set|rebuild|rollback|power|harvest_delete|dinner_pause|dinner_resume)
         require_post
         ;;
 esac
@@ -528,6 +528,134 @@ UCEOF
         D_MACS=$(printf '%s\n' "$D_ARGS" | sed -n '3,$p' | tr '\n' ' ')
         OUT_JSON=$(/usr/local/bin/netmonkey dinner-pause "$D_MINS" "$D_MSG" $D_MACS 2>/dev/null || printf '{"ok":false,"error":"Failed to pause"}')
         send_json "200 OK" "$OUT_JSON"
+        ;;
+
+    save_ext)
+        raw_name=$(get_qparam "name")
+        force_ext=$(get_qparam "force")
+        SAFE_NAME=$(printf '%s' "$raw_name" | sed 's/[^a-zA-Z0-9._-]//g; s/^\.*//')
+        case "$SAFE_NAME" in
+            ""|*..*|.*|*/*)
+                send_json "400 Bad Request" '{"ok":false,"error":"Invalid extension filename"}'
+                exit 0
+                ;;
+            *.crx|*.xpi) ;;
+            *)
+                send_json "400 Bad Request" '{"ok":false,"error":"Only .crx and .xpi files are allowed"}'
+                exit 0
+                ;;
+        esac
+        if ! command -v unzip >/dev/null 2>&1; then
+            send_json "500 Internal Server Error" '{"ok":false,"error":"unzip is not installed on router"}'
+            exit 0
+        fi
+        EXT_BIN="/tmp/nm_ext_$$.bin"
+        EXT_DIR="/tmp/nm_ext_$$_dir"
+        mkdir -p "$EXT_DIR"
+        if [ -n "${CONTENT_LENGTH:-}" ] && [ "${CONTENT_LENGTH}" -gt 0 ] 2>/dev/null; then
+            dd bs=1 count="${CONTENT_LENGTH:-0}" 2>/dev/null > "$EXT_BIN"
+        else
+            cat > "$EXT_BIN"
+        fi
+        unzip -oq "$EXT_BIN" -d "$EXT_DIR" >/dev/null 2>&1 || true
+        rm -f "$EXT_BIN"
+        if [ ! -f "$EXT_DIR/manifest.json" ]; then
+            rm -rf "$EXT_DIR"
+            send_json "400 Bad Request" '{"ok":false,"error":"No manifest.json found inside archive"}'
+            exit 0
+        fi
+        MANIFEST_RAW=$(cat "$EXT_DIR/manifest.json")
+        EXT_INFO=$(MANIFEST_JSON="$MANIFEST_RAW" ucode -e '
+            let m = json(getenv("MANIFEST_JSON") || "{}");
+            let reasons = [];
+            if (m.background) push(reasons, "background script/service_worker");
+            let privPerms = ["webRequest","webRequestBlocking","declarativeNetRequest","declarativeNetRequestWithHostAccess","cookies","tabs","webNavigation","proxy","scripting","management","debugger"];
+            let allPerms = [];
+            if (type(m.permissions) == "array") for (let p in m.permissions) push(allPerms, "" + p);
+            if (type(m.optional_permissions) == "array") for (let p in m.optional_permissions) push(allPerms, "" + p);
+            for (let p in allPerms) {
+                if (index(privPerms, p) >= 0) push(reasons, "permission:" + p);
+            }
+            let matches = [], jsFiles = [];
+            if (type(m.content_scripts) == "array") {
+                for (let cs in m.content_scripts) {
+                    if (type(cs.matches) == "array") for (let mt in cs.matches) push(matches, "" + mt);
+                    if (type(cs.js) == "array") for (let jf in cs.js) push(jsFiles, "" + jf);
+                }
+            }
+            printf("%J\n", { name: m.name || "Extension", reasons: reasons, matches: matches, js: jsFiles });
+        ' 2>/dev/null || printf '{"name":"Extension","reasons":[],"matches":[],"js":[]}')
+
+        REASONS_JSON=$(BODY_JSON="$EXT_INFO" ucode -e 'let d=json(getenv("BODY_JSON")); printf("%J", d.reasons || []);' 2>/dev/null || printf '[]')
+        REASONS_COUNT=$(BODY_JSON="$EXT_INFO" ucode -e 'let d=json(getenv("BODY_JSON")); printf("%d", length(d.reasons || []));' 2>/dev/null || printf '0')
+        JS_LIST=$(BODY_JSON="$EXT_INFO" ucode -e 'let d=json(getenv("BODY_JSON")); for (let f in (d.js || [])) printf("%s\n", f);' 2>/dev/null || true)
+        MATCH_LIST=$(BODY_JSON="$EXT_INFO" ucode -e 'let d=json(getenv("BODY_JSON")); for (let m in (d.matches || [])) printf("%s\n", m);' 2>/dev/null || true)
+        EXT_TITLE=$(BODY_JSON="$EXT_INFO" ucode -e 'let d=json(getenv("BODY_JSON")); printf("%s", d.name || "Extension");' 2>/dev/null || printf 'Extension')
+
+        # Scan extracted content scripts for privileged chrome.*/browser.* APIs
+        SCAN_HITS=""
+        for rel in $JS_LIST; do
+            clean_rel=$(printf '%s' "$rel" | sed 's|^/*||; s|\.\./||g')
+            if [ -f "$EXT_DIR/$clean_rel" ]; then
+                hit=$(grep -oE '(chrome|browser)\.(webRequest|declarativeNetRequest|cookies|tabs|webNavigation|proxy|scripting|runtime\.sendMessage)' "$EXT_DIR/$clean_rel" 2>/dev/null | sort -u | tr '\n' ',' | sed 's/,$//')
+                [ -n "$hit" ] && SCAN_HITS="${SCAN_HITS:+$SCAN_HITS,}$hit"
+            fi
+        done
+
+        HAS_WARN=0
+        if [ "${REASONS_COUNT:-0}" -gt 0 ] 2>/dev/null || [ -n "$SCAN_HITS" ]; then
+            HAS_WARN=1
+        fi
+        if [ "$HAS_WARN" -eq 1 ] && [ "$force_ext" != "1" ]; then
+            OUT_WARN=$(REASONS_JSON="$REASONS_JSON" SCAN_HITS="$SCAN_HITS" ucode -e '
+                let r = json(getenv("REASONS_JSON") || "[]");
+                let s = getenv("SCAN_HITS") || "";
+                if (s) for (let item in split(s, ",")) if (item && index(r, item) < 0) push(r, item);
+                printf("%J\n", { ok: false, warning: true, reasons: r, error: "Privileged browser APIs detected; this extension may not work via NetMonkey HTTP injection." });
+            ')
+            rm -rf "$EXT_DIR"
+            send_json "200 OK" "$OUT_WARN"
+            exit 0
+        fi
+
+        if [ -z "$JS_LIST" ]; then
+            rm -rf "$EXT_DIR"
+            send_json "400 Bad Request" '{"ok":false,"error":"No content_scripts JS files found in manifest.json"}'
+            exit 0
+        fi
+
+        BASE_PLUGIN=$(printf '%s' "$SAFE_NAME" | sed 's/\.\(crx\|xpi\)$//')
+        OUT_PLUG="${BASE_PLUGIN}.ext.js"
+        mkdir -p "$PLUGINS_DIR"
+        {
+            printf '// ==UserScript==\n'
+            printf '// @name         %s\n' "$EXT_TITLE"
+            printf '// @namespace    https://local.netmonkey/ext\n'
+            printf '// @version      1.0\n'
+            if [ -n "$MATCH_LIST" ]; then
+                for mt in $MATCH_LIST; do
+                    printf '// @match        %s\n' "$mt"
+                done
+            else
+                printf '// @match        *://*/*\n'
+            fi
+            printf '// @run-at       document-idle\n'
+            printf '// ==/UserScript==\n'
+            printf 'if(typeof window.chrome==="undefined")window.chrome={};\n'
+            printf 'if(!window.chrome.storage)window.chrome.storage={local:{get:function(ks,cb){var o={};try{for(var i=0;i<ks.length;i++){var v=localStorage.getItem("__ext_"+ks[i]);if(v!==null)o[ks[i]]=JSON.parse(v);}}catch(e){}if(cb)cb(o);},set:function(obj,cb){try{for(var k in obj)if(Object.prototype.hasOwnProperty.call(obj,k))localStorage.setItem("__ext_"+k,JSON.stringify(obj[k]));}catch(e){}if(cb)cb();}}};\n'
+            for rel in $JS_LIST; do
+                clean_rel=$(printf '%s' "$rel" | sed 's|^/*||; s|\.\./||g')
+                if [ -f "$EXT_DIR/$clean_rel" ]; then
+                    printf '\n/* === %s === */\n' "$clean_rel"
+                    cat "$EXT_DIR/$clean_rel"
+                    printf '\n'
+                fi
+            done
+        } > "$PLUGINS_DIR/$OUT_PLUG"
+        chmod 644 "$PLUGINS_DIR/$OUT_PLUG"
+        rm -f "$PLUGINS_DIR/$OUT_PLUG.disabled"
+        rm -rf "$EXT_DIR"
+        send_json "200 OK" "{\"status\":\"ok\",\"ok\":true,\"file\":\"$OUT_PLUG\",\"saved\":\"$OUT_PLUG\"}"
         ;;
 
     dinner_resume)
