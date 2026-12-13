@@ -17,6 +17,7 @@ PRIVOXY_CONF="/var/etc/privoxy.conf"
 PRIVOXY_FILTER="$PRIVOXY_DIR/user.filter"
 PRIVOXY_TEMPLATE="$PRIVOXY_DIR/user.filter.template"
 STATE_FLAG="/tmp/netmonkey.enabled"
+AUTOSTART_FLAG="/etc/netmonkey/autostart"
 LAN_IFACE="${NETMONKEY_LAN_IFACE:-br-lan}"
 ROUTER_IP="${NETMONKEY_ROUTER_IP:-192.168.1.1}"
 
@@ -79,12 +80,13 @@ cmd_on() {
     fi
     attach_nft
     touch "$STATE_FLAG"
+    mkdir -p /etc/netmonkey && touch "$AUTOSTART_FLAG"
     log_msg "Intercept ON (table inet netmonkey attached on $LAN_IFACE -> $ROUTER_IP:8118 / [::]:8118)"
 }
 
 cmd_off() {
     detach_nft
-    rm -f "$STATE_FLAG"
+    rm -f "$STATE_FLAG" "$AUTOSTART_FLAG"
     log_msg "Intercept OFF (table inet netmonkey removed)"
 }
 
