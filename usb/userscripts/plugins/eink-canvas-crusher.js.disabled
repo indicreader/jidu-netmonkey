@@ -1,0 +1,29 @@
+/* Plugin: eink-canvas-crusher.js.disabled (Experimental Kindle 192.168.1.30 1-bit threshold filter, ES5 Safe) */
+(function() {
+  var ua = (navigator.userAgent || "").toLowerCase();
+  if (ua.indexOf("kindle") === -1 && ua.indexOf("silk") === -1 && window.__jm_profile !== "kindle") return;
+
+  var imgs = document.querySelectorAll("img");
+  var limit = Math.min(imgs.length, 40);
+  for (var i = 0; i < limit; i++) {
+    (function(img) {
+      if (!img.complete || img.naturalWidth === 0) return;
+      try {
+        var canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        var ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        var imd = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        var d = imd.data;
+        for (var p = 0; p < d.length; p += 4) {
+          var luma = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+          var bw = (luma >= 128) ? 255 : 0;
+          d[p] = bw; d[p + 1] = bw; d[p + 2] = bw;
+        }
+        ctx.putImageData(imd, 0, 0);
+        img.src = canvas.toDataURL("image/png");
+      } catch (e) {}
+    })(imgs[i]);
+  }
+})();

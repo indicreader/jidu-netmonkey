@@ -1,0 +1,86 @@
+{
+  "Epaper.bhaskar.com (Dainik Bhaskar)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='paywall']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.bhaskar.com",
+    "remove_cookies": 1
+  },
+  "Epaper.livehindustan.com (Hindustan)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='login']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.livehindustan.com",
+    "remove_cookies": 1
+  },
+  "Epaper.amarujala.com (Amar Ujala)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='paywall']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.amarujala.com",
+    "remove_cookies": 1
+  },
+  "Epaper.jagran.com (Dainik Jagran)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='subscribe']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.jagran.com",
+    "remove_cookies": 1
+  },
+  "Epaper.patrika.com (Rajasthan Patrika)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.patrika.com",
+    "remove_cookies": 1
+  },
+  "Epaper.lokmat.com (Lokmat)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.lokmat.com",
+    "remove_cookies": 1
+  },
+  "Epaper.eenadu.net (Eenadu)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.eenadu.net",
+    "remove_cookies": 1
+  },
+  "Epaper.sakshi.com (Sakshi)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.sakshi.com",
+    "remove_cookies": 1
+  },
+  "Epaper.freepressjournal.in (Free Press Journal)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.freepressjournal.in",
+    "remove_cookies": 1
+  },
+  "Epaper.deccanchronicle.com (Deccan Chronicle)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.deccanchronicle.com",
+    "remove_cookies": 1
+  },
+  "Epaper.tribuneindia.com (The Tribune)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='paywall']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.tribuneindia.com",
+    "remove_cookies": 1
+  },
+  "Epaper.thehansindia.com (The Hans India)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.thehansindia.com",
+    "remove_cookies": 1
+  },
+  "Epaper.telegraphindia.com (The Telegraph)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='paywall']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.telegraphindia.com",
+    "remove_cookies": 1
+  },
+  "Epaper.deccanherald.com (Deccan Herald)": {
+    "cs_clear_lclstrg": 1,
+    "cs_code": "[{\"hide_elem\":\"div[class*='modal'],div[class*='popup'],div[class*='paywall']\"}, {\"cond\":\"html,body\", \"set_attrib\":\"style|overflow: auto !important\"}]",
+    "domain": "epaper.deccanherald.com",
+    "remove_cookies": 1
+  }
+}

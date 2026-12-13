@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NetMonkey Script Test Lab</title>
+<link rel="alternate" type="application/rss+xml" title="Test Feed" href="https://hnrss.org/frontpage">
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 18px 14px 90px; background: #f8fafc; color: #0f172a; line-height: 1.55; }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  h1 { margin: 0 0 6px; font-size: 1.35rem; }
+  h2 { margin: 0 0 10px; font-size: 1.05rem; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #e2e8f0; margin-right: 6px; }
+  .ok { background: #dcfce7; color: #166534; }
+  .bad { background: #fee2e2; color: #991b1b; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; font-size: 0.88rem; }
+  th { background: #f1f5f9; }
+  button { padding: 7px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; font-weight: 600; }
+  .blur-test { filter: blur(4px); padding: 10px; background: #f1f5f9; border-radius: 8px; }
+</style>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "NewsArticle",
+  "headline": "NetMonkey JSON-LD Paywall Restore Test",
+  "articleBody": "This is a synthetic 950-character JSON-LD article body used to verify that paywall-surgery.js can detect and restore hidden article text when a metered or blurred paywall hides the main content. Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum. Additional legal context: under BNS Section 15(3) and Article 21 of the Constitution, judicial review principles from Kesavananda Bharati v. State of Kerala continue to guide constitutional interpretation across courts in India, ensuring fundamental rights and due process remain protected for every citizen."
+}
+</script>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>NetMonkey Live Script Test Lab</h1>
+    <p style="margin:0 0 10px;color:#475569;">Loads <code>/netmonkey-bundle.js</code> directly so you can verify every active plugin and check the Safety Valve.</p>
+    <div id="diagStatus"><span class="badge">Checking bundle...</span></div>
+  </div>
+
+  <div class="card">
+    <h2>1. PDF Finder Fixture (<code>pdf-finder-downloader.js</code> &amp; <code>core.js</code>)</h2>
+    <p>3 sample PDF links below should get inline <code>[⬇️]</code> / <code>[💾 USB]</code> / <code>[-]</code> pills and trigger the floating PDF bar:</p>
+    <ul>
+      <li><a href="https://example.com/sample-constitution.pdf">Sample Constitution PDF</a></li>
+      <li><a href="https://example.com/annual-report-2026.pdf">Annual Report 2026 PDF</a></li>
+      <li><a href="https://example.com/bare-act-bns.pdf">Bare Act BNS PDF</a></li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>2. Legal Acts Finder Fixture (<code>legal-acts-finder.js</code>, <code>Alt+Shift+L</code>)</h2>
+    <p>Sample legal text: Under <strong>BNS</strong> <strong>Section 15(3)</strong> and <strong>Article 21</strong>, see <em>Kesavananda Bharati v. State of Kerala</em> and <em>Investments Private Limited &amp; Ors v. SEBI</em>.</p>
+  </div>
+
+  <div class="card">
+    <h2>3. Paywall Surgery Fixture (<code>paywall-surgery.js</code>)</h2>
+    <div class="tp-modal" style="background:#fee2e2;padding:10px;border-radius:8px;margin-bottom:8px;">
+      If you see this red box, <code>paywall-surgery.js</code> did NOT hide <code>.tp-modal</code>!
+    </div>
+    <div id="blurBox" class="blur-test">
+      Blurred text test — <code>paywall-surgery.js</code> should remove the blur filter automatically!
+    </div>
+    <article class="story-details" style="margin-top:10px;">
+      <p>Short preview text (paywall-surgery.js should append the restored JSON-LD article below if enabled).</p>
+    </article>
+  </div>
+
+  <div class="card">
+    <h2>4. Table Liberator Fixture (<code>table-liberator.js</code>)</h2>
+    <table>
+      <thead><tr><th>Plugin</th><th>Category</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td>rss-auto-reader.js</td><td>Feeds</td><td>Active</td></tr>
+        <tr><td>legal-acts-finder.js</td><td>Research</td><td>Active</td></tr>
+        <tr><td>shortlink-bypass.js</td><td>Bypass</td><td>Active</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>5. SPA X-Ray Fixture (<code>spa-xray.js</code>)</h2>
+    <button type="button" onclick="fetch('/cgi-bin/api.sh?action=list').catch(function(){})">Trigger Test API Fetch</button>
+    <span style="color:#64748b;font-size:0.88rem;margin-left:8px;">Click this, then click <strong>X-Ray</strong> in the NetMonkey bar.</span>
+  </div>
+
+  <div class="card">
+    <h2>6. Turbo Page Speed Fixture (<code>turbo-nag-shield.js</code>)</h2>
+    <p>Hover over these links for &gt;65ms to trigger <code>prefetch</code> / <code>preconnect</code> hints, then check the live counters:</p>
+    <p>
+      <a href="/index.html">Same-Origin Prefetch Link (Control Board)</a> &nbsp;|&nbsp;
+      <a href="https://example.org/test-article">External Preconnect Link (example.org)</a>
+    </p>
+    <div id="turboStats"><span class="badge">Hints: checking...</span></div>
+  </div>
+
+  <div class="card">
+    <h2>7. BPC CRX Port Fixture (<code>bpc-crx-port.js</code>)</h2>
+    <div class="zephr-modal" style="background:#fee2e2;padding:10px;border-radius:8px;margin-bottom:8px;">
+      If you see this red box, <code>bpc-crx-port.js</code> did NOT hide <code>.zephr-modal</code>!
+    </div>
+    <div amp-access="true" amp-access-hide="" style="display:none;background:#dcfce7;color:#166534;padding:10px;border-radius:8px;">
+      Success: <code>bpc-crx-port.js</code> unhid this <code>[amp-access-hide]</code> content!
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>8. Login Nag Remover Fixture (<code>turbo-nag-shield.js</code>)</h2>
+    <p>Below is a fake floating login modal; <code>turbo-nag-shield.js</code> should hide it automatically and show <code>Nag Blocker (1)</code> inside <strong>⚙ Options ▴</strong>:</p>
+    <div role="dialog" aria-modal="true" style="position:fixed;top:20px;left:20px;width:240px;height:120px;background:#fee2e2;border:2px solid #dc2626;padding:10px;border-radius:8px;z-index:999;">
+      <strong>Sign in to continue</strong><br>Continue with Google or Log in<br><input type="email" placeholder="email">
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>9. Session Token Injector Fixture (<code>token-injector.user.js</code>)</h2>
+    <p>Shows whether <code>window.__NETMONKEY_TOKEN_VAULT__</code> is loaded for Adult LAN devices:</p>
+    <div id="tokenStats"><span class="badge">Checking token vault...</span></div>
+  </div>
+</div>
+
+<script src="/netmonkey-bundle.js"></script>
+<script>
+function updateDiag() {
+  var el = document.getElementById('diagStatus');
+  var jm = window.JM || {};
+  var tripped = (jm.tripped && jm.tripped.length) ? jm.tripped.join(', ') : 'None';
+  var hasBar = !!document.getElementById('jm-host');
+  var hasRss = !!(document.getElementById('nm-rss-wrap') || (hasBar && document.getElementById('jm-host').shadowRoot && document.getElementById('jm-host').shadowRoot.querySelector('#nm-rss-wrap')));
+  el.innerHTML =
+    '<span class="badge ' + (window.__jm_boot ? 'ok' : 'bad') + '">Bundle: ' + (window.__jm_boot ? 'Loaded' : 'Not Loaded') + '</span>' +
+    '<span class="badge ' + (hasBar ? 'ok' : 'bad') + '">Toolbar: ' + (hasBar ? 'Mounted' : 'Missing') + '</span>' +
+    '<span class="badge ' + (hasRss ? 'ok' : 'bad') + '">RSS Button: ' + (hasRss ? 'Mounted' : 'Missing') + '</span>' +
+    '<span class="badge ' + (tripped === 'None' ? 'ok' : 'bad') + '">Tripped: ' + tripped + '</span>';
+
+  var ts = document.getElementById('turboStats');
+  if (ts) {
+    var pf = document.querySelectorAll('link[rel="prefetch"]').length;
+    var pc = document.querySelectorAll('link[rel="preconnect"]').length;
+    var dp = document.querySelectorAll('link[rel="dns-prefetch"]').length;
+    ts.innerHTML =
+      '<span class="badge ' + (pf > 0 ? 'ok' : '') + '">prefetch: ' + pf + '</span>' +
+      '<span class="badge ' + (pc > 0 ? 'ok' : '') + '">preconnect: ' + pc + '</span>' +
+      '<span class="badge ' + (dp > 0 ? 'ok' : '') + '">dns-prefetch: ' + dp + '</span>';
+  }
+
+  var tks = document.getElementById('tokenStats');
+  if (tks) {
+    var hasVault = typeof window.__NETMONKEY_TOKEN_VAULT__ === 'object' && window.__NETMONKEY_TOKEN_VAULT__ !== null;
+    var domainCount = hasVault ? Object.keys(window.__NETMONKEY_TOKEN_VAULT__).length : 0;
+    tks.innerHTML =
+      '<span class="badge ' + (hasVault ? 'ok' : 'bad') + '">Vault: ' + (hasVault ? 'Injected' : 'Missing') + '</span>' +
+      '<span class="badge ok">Domains Configured: ' + domainCount + '</span>';
+  }
+}
+setTimeout(updateDiag, 900);
+setInterval(updateDiag, 1200);
+</script>
+</body>
+</html>

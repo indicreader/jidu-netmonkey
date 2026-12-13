@@ -1,0 +1,658 @@
+#!/usr/bin/ucode
+import { open, popen, lsdir, stat, mkdir } from 'fs';
+import { md5 } from 'digest';
+
+const SAVED_DIR = '/mnt/sda1/share/reader/saved';
+
+function index_from(haystack, needle, pos) {
+    if (pos <= 0) return index(haystack, needle);
+    let r = index(substr(haystack, pos), needle);
+    return (r < 0) ? -1 : (pos + r);
+}
+
+function html_escape(str) {
+    if (str == null) return '';
+    return replace(
+        replace(
+            replace(
+                replace(
+                    replace(("" + str), '&', '&amp;'),
+                    '<', '&lt;'
+                ),
+                '>', '&gt;'
+            ),
+            '"', '&quot;'
+        ),
+        "'", '&#39;'
+    );
+}
+
+function url_decode(str) {
+    if (str == null) return '';
+    let s = replace(str, '+', ' ');
+    return replace(s, /%([0-9A-Fa-f]{2})/g, function(m, h) {
+        return chr(hex(h));
+    });
+}
+
+function url_encode(str) {
+    if (str == null) return '';
+    let out = '';
+    for (let i = 0; i < length(str); i++) {
+        let c = substr(str, i, 1);
+        if (match(c, /^[A-Za-z0-9_.~-]$/)) {
+            out += c;
+        } else {
+            out += sprintf('%%%02X', ord(c));
+        }
+    }
+    return out;
+}
+
+function parse_query(qs) {
+    let params = {};
+    if (!qs) return params;
+    for (let part in split(qs, '&')) {
+        let idx = index_from(part, '=');
+        if (idx >= 0) {
+            let k = url_decode(substr(part, 0, idx));
+            let v = url_decode(substr(part, idx + 1));
+            params[k] = v;
+        } else if (length(part) > 0) {
+            params[url_decode(part)] = '';
+        }
+    }
+    return params;
+}
+
+function shell_quote(str) {
+    return "'" + replace(str, "'", "'\\''") + "'";
+}
+
+function send_json(status, obj) {
+    printf("Status: %d\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n\r\n%s\n", status, sprintf('%J', obj));
+}
+
+function send_error(status, title, msg) {
+    printf("Status: %d\r\nContent-Type: text/html; charset=utf-8\r\n\r\n", status);
+    printf(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title>
+<style>body{font-family:system-ui,sans-serif;background:#faf9f6;color:#1f2937;max-width:640px;margin:60px auto;padding:20px;}
+.box{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;}h1{color:#b91c1c;margin-top:0;font-size:1.3rem;}
+a{color:#2563eb;text-decoration:none;}</style></head><body><div class="box"><h1>%s</h1><p>%s</p><p><a href="/">&larr; Back to Reader Portal</a></p></div></body></html>`,
+        html_escape(title), html_escape(title), html_escape(msg));
+}
+
+function is_private_ipv4(ip) {
+    let m = match(ip, /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (!m) return false;
+    let a = int(m[1]), b = int(m[2]), c = int(m[3]), d = int(m[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    if (a == 0) return true;                  // 0.0.0.0/8
+    if (a == 10) return true;                 // 10.0.0.0/8
+    if (a == 127) return true;                // 127.0.0.0/8
+    if (a == 169 && b == 254) return true;    // 169.254.0.0/16
+    if (a == 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a == 192 && b == 168) return true;    // 192.168.0.0/16
+    if (a == 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+    return false;
+}
+
+function is_private_host(host) {
+    let h = lc(host);
+    if (h == '' || h == 'localhost' || match(h, /\.(local|lan|internal|home|arpa)$/)) return true;
+    if (index_from(h, ':') >= 0) {
+        // IPv6 literal check
+        if (h == '::1' || h == '::' || match(h, /^(fe80|fc|fd)/)) return true;
+    }
+    if (is_private_ipv4(h)) return true;
+
+    // Resolve DNS via nslookup to prevent DNS rebinding / private A-record SSRF
+    let p = popen('nslookup ' + shell_quote(h) + ' 2>/dev/null', 'r');
+    if (p) {
+        let out = p.read('all');
+        p.close();
+        let lines = split(out, '\n');
+        let in_answer = false;
+        for (let line in lines) {
+            if (match(line, /^Name:/)) { in_answer = true; continue; }
+            if (!in_answer) continue;
+            let m = match(line, /Address:\s*([0-9.]+)/);
+            if (m && is_private_ipv4(m[1])) return true;
+            if (match(line, /Address:\s*(::1|fe80:|fc|fd)/i)) return true;
+        }
+    }
+    return false;
+}
+
+function validate_url(raw_url) {
+    if (!raw_url || length(raw_url) > 2048) return null;
+    if (match(raw_url, /[\r\n\t\x01-\x1f\x7f ]/)) return null;
+    let m = match(raw_url, /^(https?):\/\/([^\/?#]+)([^ \t\r\n]*)$/i);
+    if (!m) return null;
+    let scheme = lc(m[1]);
+    let authority = m[2];
+    let rest = m[3] || '/';
+    // Strip userinfo@ if present
+    let at_idx = index_from(authority, '@');
+    if (at_idx >= 0) authority = substr(authority, at_idx + 1);
+    let host = authority;
+    if (substr(host, 0, 1) == '[') {
+        let close_b = index_from(host, ']');
+        if (close_b > 0) host = substr(host, 1, close_b - 1);
+    } else {
+        let colon = index_from(host, ':');
+        if (colon >= 0) host = substr(host, 0, colon);
+    }
+    if (is_private_host(host)) return null;
+    return {
+        url: scheme + '://' + authority + rest,
+        scheme: scheme,
+        authority: authority,
+        base_origin: scheme + '://' + authority,
+        host: host
+    };
+}
+
+function resolve_url(src, base_origin, full_url) {
+    if (!src) return '';
+    src = trim(src);
+    if (match(src, /^https?:\/\//i)) return src;
+    if (substr(src, 0, 2) == '//') return 'https:' + src;
+    if (substr(src, 0, 5) == 'data:') return src;
+    if (substr(src, 0, 1) == '/') return base_origin + src;
+    let last_slash = rindex(full_url, '/');
+    let base_dir = (last_slash > 8) ? substr(full_url, 0, last_slash + 1) : (base_origin + '/');
+    return base_dir + src;
+}
+
+function is_ad_url(u) {
+    if (!u) return false;
+    return !!match(lc(u), /(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google|taboola\.com|outbrain\.com|scorecardresearch\.com|facebook\.com\/tr|\/ads\/|pixel\.)/);
+}
+
+function detect_rss_url(html, base_origin, full_url) {
+    let links = split(html, '<link');
+    let best = '';
+    for (let i = 1; i < length(links); i++) {
+        let gt = index(links[i], '>');
+        if (gt < 0) continue;
+        let tag = substr(links[i], 0, gt);
+        let ltag = lc(tag);
+        if (index(ltag, 'application/rss+xml') < 0 && index(ltag, 'application/atom+xml') < 0) continue;
+        let hm = match(tag, /href=["']([^"']+)["']/i);
+        if (hm && hm[1]) {
+            let abs = resolve_url(hm[1], base_origin, full_url);
+            if (index(lc(abs), '/comments/feed') < 0) return abs;
+            if (best == '') best = abs;
+        }
+    }
+    return best;
+}
+
+function xml_tag(blk, names) {
+    let low = lc(blk);
+    for (let n in names) {
+        let ln = lc(n);
+        let p = index(low, '<' + ln + '>');
+        if (p < 0) p = index(low, '<' + ln + ' ');
+        if (p >= 0) {
+            let r = substr(blk, p), lr = substr(low, p);
+            let gt = index(lr, '>'), cl = index(lr, '</' + ln + '>');
+            if (gt >= 0 && cl > gt) {
+                let v = substr(r, gt + 1, cl - gt - 1);
+                v = replace(v, /<!\[CDATA\[/g, '');
+                v = replace(v, /\]\]>/g, '');
+                return strip_tags_text(v);
+            }
+        }
+    }
+    return '';
+}
+
+function build_rss_body(xml) {
+    let low = lc(xml);
+    let rem = xml, rem_low = low, out = [];
+    let count = 0;
+    while (count < 25) {
+        let ip = index(rem_low, '<item'), ep = index(rem_low, '<entry');
+        let st = (ip >= 0 && (ep < 0 || ip < ep)) ? ip : ep;
+        if (st < 0) break;
+        let end_tag = (st == ep) ? '</entry>' : '</item>';
+        let ch = substr(rem, st), chl = substr(rem_low, st);
+        let cl = index(chl, end_tag);
+        if (cl < 0) break;
+        let blk = substr(ch, 0, cl + length(end_tag));
+        let t = xml_tag(blk, ['title']) || 'Untitled';
+        let d = xml_tag(blk, ['pubDate', 'updated', 'published', 'dc:date']);
+        let lk = xml_tag(blk, ['link']);
+        if (lk == '') {
+            let lm = match(blk, /<link[^>]*href=["']([^"']+)["']/i);
+            if (lm && lm[1]) lk = lm[1];
+        }
+        let body = xml_tag(blk, ['content:encoded', 'content', 'description', 'summary']);
+        if (length(body) > 360) body = substr(body, 0, 360) + '...';
+        let h = '<h3>' + (lk != '' ? ('<a href="?url=' + url_encode(lk) + '">' + html_escape(t) + '</a>') : html_escape(t)) + '</h3>';
+        if (d != '') h += '<p><small>' + html_escape(d) + '</small></p>';
+        if (body != '') h += '<p>' + html_escape(body) + '</p>';
+        push(out, h + '<hr>');
+        count++;
+        let adv = cl + length(end_tag);
+        rem = substr(ch, adv); rem_low = substr(chl, adv);
+    }
+    return join('\n', out);
+}
+
+function strip_tags_text(html) {
+    let t = replace(html, /<[^>]+>/g, ' ');
+    t = replace(t, /&nbsp;/g, ' ');
+    t = replace(t, /&amp;/g, '&');
+    t = replace(t, /&lt;/g, '<');
+    t = replace(t, /&gt;/g, '>');
+    t = replace(t, /&quot;/g, '"');
+    t = replace(t, /&#39;/g, "'");
+    t = replace(t, /[ \t\r\n]+/g, ' ');
+    return trim(t);
+}
+
+function extract_meta(html, key) {
+    let re1 = regexp('<meta[^>]+(name|property)=["\']' + key + '["\'][^>]+content=["\']([^"\']+)["\']', 'i');
+    let m1 = match(html, re1);
+    if (m1) return trim(m1[2]);
+    let re2 = regexp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(name|property)=["\']' + key + '["\']', 'i');
+    let m2 = match(html, re2);
+    if (m2) return trim(m2[1]);
+    return '';
+}
+
+function extract_jsonld(html) {
+    let info = { headline: '', author: '', date: '', body: '' };
+    let chunks = split(html, '<script');
+    for (let i = 1; i < length(chunks); i++) {
+        let ch = chunks[i];
+        let gt = index(ch, '>');
+        if (gt < 0) continue;
+        let attr = lc(substr(ch, 0, gt));
+        if (index(attr, 'application/ld+json') < 0) continue;
+        let end = index(lc(ch), '</script>');
+        if (end < 0) continue;
+        let raw = trim(substr(ch, gt + 1, end - (gt + 1)));
+        try {
+            let data = json(raw);
+            let items = (type(data) == 'array') ? data : (data['@graph'] ? data['@graph'] : [data]);
+            for (let item in items) {
+                if (type(item) != 'object') continue;
+                if (item.headline && !info.headline) info.headline = ("" + item.headline);
+                if (item.datePublished && !info.date) info.date = ("" + item.datePublished);
+                if (item.author && !info.author) {
+                    if (type(item.author) == 'string') info.author = item.author;
+                    else if (type(item.author) == 'object' && item.author.name) info.author = ("" + item.author.name);
+                    else if (type(item.author) == 'array' && length(item.author) > 0 && item.author[0].name) info.author = ("" + item.author[0].name);
+                }
+                if (item.articleBody && length(("" + item.articleBody)) > length(info.body)) {
+                    info.body = ("" + item.articleBody);
+                }
+            }
+        } catch (e) {}
+    }
+    return info;
+}
+function clean_article_html(raw_html, base_origin, full_url) {
+    let chunks = split(raw_html, '<');
+    let kept = [];
+    let skip_end = '';
+    let skip_tags = {
+        script: '/script', style: '/style', noscript: '/noscript',
+        iframe: '/iframe', svg: '/svg', nav: '/nav',
+        footer: '/footer', aside: '/aside', form: '/form', button: '/button'
+    };
+
+    for (let i = 1; i < length(chunks); i++) {
+        let ch = chunks[i];
+        if (substr(ch, 0, 3) == '!--') {
+            let ce = index(ch, '-->');
+            if (ce >= 0 && !skip_end) push(kept, substr(ch, ce + 3));
+            continue;
+        }
+        let m = match(ch, /^(\/?[a-zA-Z0-9]+)([ \t\r\n>\/]|$)/);
+        let tag = m ? lc(m[1]) : '';
+        if (skip_end != '') {
+            if (tag == skip_end) skip_end = '';
+            continue;
+        }
+        if (tag && skip_tags[tag]) {
+            let gt = index(ch, '>');
+            if (gt < 0 || substr(ch, gt - 1, 1) != '/') {
+                skip_end = skip_tags[tag];
+            }
+            continue;
+        }
+        push(kept, '<' + ch);
+    }
+
+    let h = join('', kept);
+
+    let scope = h;
+    let art_parts = split(h, '<article');
+    if (length(art_parts) > 1) {
+        let rest = art_parts[1];
+        let gt = index(rest, '>');
+        let end = index(lc(rest), '</article>');
+        if (gt >= 0 && end > gt) {
+            let cand = substr(rest, gt + 1, end - (gt + 1));
+            if (length(strip_tags_text(cand)) > 300) scope = cand;
+        }
+    }
+    if (scope == h) {
+        let main_parts = split(h, '<main');
+        if (length(main_parts) > 1) {
+            let rest = main_parts[1];
+            let gt = index(rest, '>');
+            let end = index(lc(rest), '</main>');
+            if (gt >= 0 && end > gt) {
+                let cand = substr(rest, gt + 1, end - (gt + 1));
+                if (length(strip_tags_text(cand)) > 300) scope = cand;
+            }
+        }
+    }
+
+    let want_tags = { p: 1, h2: 1, h3: 1, h4: 1, blockquote: 1, ul: 1, ol: 1, pre: 1, figure: 1, table: 1 };
+    let schunks = split(scope, '<');
+    let blocks = [];
+    let cur_tag = '';
+    let cur_buf = [];
+
+    for (let i = 1; i < length(schunks); i++) {
+        let ch = schunks[i];
+        let m = match(ch, /^(\/?[a-zA-Z0-9]+)([ \t\r\n>\/]|$)/);
+        let tag = m ? lc(m[1]) : '';
+
+        let gt = index(ch, '>');
+        if (gt >= 0) {
+            let tpart = substr(ch, 0, gt);
+            let rest = substr(ch, gt + 1);
+            if (tag == 'img') {
+                let dm = match(tpart, /data-(lazy-)?src=["']([^"']+)["']/i);
+                let sm = match(tpart, /[ \t\r\n]src=["']([^"']+)["']/i);
+                let src_val = dm ? dm[2] : (sm ? sm[1] : '');
+                let am = match(tpart, /alt=["']([^"']*)["']/i);
+                let alt_val = am ? am[1] : '';
+                let is_1x1 = !!match(tpart, /(width|height)=["']?1["']?([ \t\r\n>]|$)/i);
+                if (src_val != '' && !is_1x1 && !is_ad_url(src_val)) {
+                    ch = 'img src="' + html_escape(resolve_url(src_val, base_origin, full_url)) + '" alt="' + html_escape(alt_val) + '">' + rest;
+                } else {
+                    ch = 'span>' + rest;
+                }
+            } else if (tag == 'a') {
+                let hm = match(tpart, /[ \t\r\n]href=["']([^"']+)["']/i);
+                if (hm && hm[1] && !is_ad_url(hm[1])) {
+                    ch = 'a href="' + html_escape(resolve_url(hm[1], base_origin, full_url)) + '">' + rest;
+                } else {
+                    ch = 'span>' + rest;
+                }
+            } else {
+                tpart = replace(tpart, /[ \t\r\n]+(style|class|id|on[a-z]+)=["'][^"']*["']/gi, '');
+                ch = tpart + '>' + rest;
+            }
+        }
+
+        if (cur_tag == '') {
+            if (tag && want_tags[tag]) {
+                cur_tag = tag;
+                cur_buf = ['<' + ch];
+            }
+        } else {
+            push(cur_buf, '<' + ch);
+            if (tag == '/' + cur_tag) {
+                let full_block = join('', cur_buf);
+                let txt = strip_tags_text(full_block);
+                if (cur_tag == 'figure' || index(lc(full_block), '<img ') >= 0) {
+                    push(blocks, full_block);
+                } else if (length(txt) >= 20 || cur_tag == 'h2' || cur_tag == 'h3' || cur_tag == 'h4') {
+                    push(blocks, full_block);
+                }
+                cur_tag = '';
+                cur_buf = [];
+            }
+        }
+    }
+    return join('\n', blocks);
+}
+// ---- Main CGI Entry ----
+let qs = getenv('QUERY_STRING') || '';
+let params = parse_query(qs);
+let action = params.action || '';
+
+if (action == 'list') {
+    mkdir(SAVED_DIR, 0755);
+    let files = lsdir(SAVED_DIR) || [];
+    let out = [];
+    for (let f in files) {
+        if (!match(f, /\.html$/)) continue;
+        let fp = SAVED_DIR + '/' + f;
+        let st = stat(fp);
+        let fd = open(fp, 'r');
+        let title = f;
+        if (fd) {
+            let head = fd.read(2048) || '';
+            fd.close();
+            let tm = match(head, /<title>([^<]+)<\/title>/i);
+            if (tm) title = strip_tags_text(tm[1]);
+        }
+        push(out, {
+            file: f,
+            title: title,
+            size: st ? st.size : 0,
+            mtime: st ? st.mtime : 0,
+            url: '/saved/' + url_encode(f)
+        });
+    }
+    out = sort(out, function(a, b) { return b.mtime - a.mtime; });
+    send_json(200, { articles: out });
+    exit(0);
+}
+
+let raw_url = params.url || '';
+let mode = params.mode || 'bot';
+let save_flag = params.save == '1';
+let fmt = params.format || 'html';
+
+let parsed = validate_url(raw_url);
+if (!parsed) {
+    if (fmt == 'json') send_json(400, { ok: false, error: 'Invalid or blocked URL (private/local IPs are not allowed).' });
+    else send_error(400, 'Invalid or Blocked URL', 'URL must start with http:// or https:// and point to a public external host (private/RFC1918 and loopback addresses are blocked).');
+    exit(0);
+}
+
+let fetch_url = parsed.url;
+let ua = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+let ref = 'https://www.google.com/';
+let xff = '66.249.66.1';
+
+if (mode == 'social') {
+    ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    ref = 'https://t.co/';
+    xff = '';
+} else if (mode == 'archive') {
+    ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    ref = 'https://web.archive.org/';
+    xff = '';
+    fetch_url = 'https://web.archive.org/web/2/' + parsed.url;
+}
+
+let cmd = 'curl -L -sS --compressed --max-time 15 -b "" -c /dev/null --proto =http,https --proto-redir =http,https';
+cmd += ' -A ' + shell_quote(ua);
+cmd += ' -e ' + shell_quote(ref);
+if (xff != '') cmd += ' -H ' + shell_quote('X-Forwarded-For: ' + xff);
+cmd += ' -H ' + shell_quote('Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8');
+cmd += ' -H ' + shell_quote('Accept-Language: en-US,en;q=0.9');
+cmd += ' ' + shell_quote(fetch_url) + ' 2>&1';
+
+let cp = popen(cmd, 'r');
+if (!cp) {
+    if (fmt == 'json') send_json(502, { ok: false, error: 'Failed to invoke curl.' });
+    else send_error(502, 'Fetch Failed', 'Could not start curl.');
+    exit(0);
+}
+let raw_html = cp.read('all') || '';
+let rc = cp.close();
+
+if (rc != 0 || length(raw_html) < 50) {
+    if (fmt == 'json') send_json(502, { ok: false, error: 'Upstream fetch failed (exit ' + rc + ')' });
+    else send_error(502, 'Upstream Fetch Failed', 'curl exited with status ' + rc + ': ' + substr(raw_html, 0, 300));
+    exit(0);
+}
+
+let is_rss = !!match(substr(raw_html, 0, 1024), /<(rss|feed|rdf:RDF)\b/i);
+let rss_url = is_rss ? '' : detect_rss_url(raw_html, parsed.base_origin, parsed.url);
+let jld = is_rss ? { headline: '', author: '', date: '', body: '' } : extract_jsonld(raw_html);
+let title_m = match(raw_html, /<title[^>]*>([^<]*)<\/title>/is);
+let title = jld.headline || extract_meta(raw_html, 'og:title') || (title_m ? strip_tags_text(title_m[1]) : parsed.host);
+let author = jld.author || extract_meta(raw_html, 'author');
+let pub_date = jld.date || extract_meta(raw_html, 'article:published_time');
+let site_name = extract_meta(raw_html, 'og:site_name') || parsed.host;
+
+let dom_body = is_rss ? build_rss_body(raw_html) : clean_article_html(raw_html, parsed.base_origin, parsed.url);
+let dom_text = strip_tags_text(dom_body);
+
+// Fallback to JSON-LD articleBody if DOM is truncated or empty
+if ((length(dom_text) < 400 && length(jld.body) > 100) || (length(jld.body) > length(dom_text) * 1.5 && length(jld.body) > 400)) {
+    let paras = split(jld.body, /\n+/);
+    let rebuilt = [];
+    for (let para in paras) {
+        para = trim(para);
+        if (length(para) > 0) push(rebuilt, '<p>' + html_escape(para) + '</p>');
+    }
+    dom_body = join('\n', rebuilt);
+    dom_text = strip_tags_text(dom_body);
+}
+
+if (length(dom_text) < 40) {
+    dom_body = '<p><em>Could not extract article body cleanly. Try switching mode (Googlebot / Social / Archive) or opening the original URL.</em></p>';
+}
+
+let words = length(split(dom_text, /[ \t\r\n]+/));
+let read_mins = (words > 0) ? int((words + 219) / 220) : 1;
+let enc_url = url_encode(parsed.url);
+let safe_title = html_escape(title);
+
+let meta_parts = [html_escape(site_name)];
+if (author) push(meta_parts, 'By ' + html_escape(author));
+if (pub_date) push(meta_parts, html_escape(substr(pub_date, 0, 10)));
+push(meta_parts, sprintf('%d words · %d min read', words, read_mins));
+let meta_line = join(' · ', meta_parts);
+
+let rendered = sprintf(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%s</title>
+<style>
+  :root { --bg: #faf9f6; --card: #ffffff; --text: #1f2937; --muted: #6b7280; --border: #e5e7eb; --accent: #2563eb; --fs: 19px; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: Georgia, "Times New Roman", serif; line-height:1.72; font-size:var(--fs); }
+  body.sans { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  .topbar { position:sticky; top:0; background:rgba(250,249,246,0.95); border-bottom:1px solid var(--border); padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; font-family:system-ui,sans-serif; font-size:13px; z-index:10; }
+  .topbar a, .topbar button { color:var(--text); background:#fff; border:1px solid var(--border); border-radius:6px; padding:5px 10px; text-decoration:none; cursor:pointer; font-size:13px; }
+  .topbar a:hover, .topbar button:hover { border-color:var(--accent); color:var(--accent); }
+  .topbar .active { background:#eff6ff; border-color:var(--accent); color:var(--accent); font-weight:600; }
+  .group { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  main { max-width:740px; margin:28px auto 72px; padding:0 18px; }
+  h1 { font-size:1.85em; line-height:1.22; margin:0 0 12px; color:#111827; }
+  .meta { font-family:system-ui,sans-serif; font-size:14px; color:var(--muted); margin-bottom:24px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+  article img { max-width:100%%; height:auto; border-radius:8px; margin:16px 0; display:block; }
+  article p { margin:0 0 1.15em; }
+  article blockquote { margin:1.2em 0; padding:8px 16px; border-left:3px solid var(--accent); color:#374151; background:#f3f4f6; border-radius:0 6px 6px 0; }
+  article pre { background:#f3f4f6; padding:12px; border-radius:8px; overflow-x:auto; font-size:0.85em; }
+  article a { color:var(--accent); }
+  .saved-banner { background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; padding:10px 14px; border-radius:8px; margin-bottom:16px; font-family:system-ui,sans-serif; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="group">
+    <a href="/">&larr; Portal</a>
+    <a href="?url=%s&mode=bot" class="%s">Googlebot</a>
+    <a href="?url=%s&mode=social" class="%s">Social</a>
+    <a href="?url=%s&mode=archive" class="%s">Archive</a>
+    %s
+    <a href="%s" target="_blank" rel="noopener">Original &#8599;</a>
+  </div>
+  <div class="group">
+    <button type="button" onclick="adjFont(-1)">A-</button>
+    <button type="button" onclick="adjFont(1)">A+</button>
+    <button type="button" onclick="toggleFont()">Font</button>
+    <button type="button" id="saveBtn" onclick="saveOffline()">Save Offline HTML</button>
+  </div>
+</div>
+<main>
+  <div id="saveBanner" class="saved-banner" style="display:none;"></div>
+  <h1>%s</h1>
+  <div class="meta">%s</div>
+  <article>%s</article>
+</main>
+<script>
+  let fs = parseInt(localStorage.getItem('reader_fs') || '19', 10);
+  document.documentElement.style.setProperty('--fs', fs + 'px');
+  if (localStorage.getItem('reader_sans') === '1') document.body.classList.add('sans');
+  function adjFont(d) {
+    fs = Math.min(28, Math.max(14, fs + d));
+    document.documentElement.style.setProperty('--fs', fs + 'px');
+    localStorage.setItem('reader_fs', fs);
+  }
+  function toggleFont() {
+    document.body.classList.toggle('sans');
+    localStorage.setItem('reader_sans', document.body.classList.contains('sans') ? '1' : '0');
+  }
+  async function saveOffline() {
+    const btn = document.getElementById('saveBtn');
+    const banner = document.getElementById('saveBanner');
+    btn.textContent = 'Saving...';
+    try {
+      const r = await fetch('?url=%s&mode=%s&save=1&format=json');
+      const d = await r.json();
+      if (d.ok) {
+        btn.textContent = 'Saved!';
+        banner.style.display = 'block';
+        banner.innerHTML = 'Saved offline: <a href="' + d.url + '">' + d.file + '</a>';
+      } else {
+        btn.textContent = 'Error';
+      }
+    } catch (e) { btn.textContent = 'Error'; }
+  }
+</script>
+</body>
+</html>`,
+    safe_title,
+    enc_url, (mode == 'bot' ? 'active' : ''),
+    enc_url, (mode == 'social' ? 'active' : ''),
+    enc_url, (mode == 'archive' ? 'active' : ''),
+    (rss_url != '' ? ('<a href="?url=' + url_encode(rss_url) + '">RSS Feed</a>') : ''),
+    html_escape(parsed.url),
+    safe_title,
+    meta_line,
+    dom_body,
+    enc_url, html_escape(mode)
+);
+
+if (save_flag) {
+    mkdir(SAVED_DIR, 0755);
+    let slug = lc(replace(title, /[^A-Za-z0-9]+/g, '-'));
+    slug = trim(substr(slug, 0, 48), '-');
+    if (slug == '') slug = 'article';
+    let fname = slug + '-' + substr(md5(parsed.url), 0, 8) + '.html';
+    let fpath = SAVED_DIR + '/' + fname;
+    let wf = open(fpath, 'w');
+    if (!wf) {
+        if (fmt == 'json') send_json(500, { ok: false, error: 'Cannot write file.' });
+        else send_error(500, 'Save Failed', 'Unable to write to ' + fpath);
+        exit(0);
+    }
+    wf.write(rendered);
+    wf.close();
+    if (fmt == 'json') {
+        send_json(200, { ok: true, file: fname, url: '/saved/' + url_encode(fname) });
+        exit(0);
+    }
+}
+
+printf("Status: 200\r\nContent-Type: text/html; charset=utf-8\r\n\r\n%s", rendered);

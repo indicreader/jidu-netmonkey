@@ -1,0 +1,229 @@
+#!/usr/bin/ucode
+import { popen } from 'fs';
+
+function url_decode(str) {
+    if (str == null) return '';
+    let s = replace(str, '+', ' ');
+    return replace(s, /%([0-9A-Fa-f]{2})/g, function(m, h) {
+        return chr(hex(h));
+    });
+}
+
+function parse_query(qs) {
+    let params = {};
+    if (!qs) return params;
+    for (let part in split(qs, '&')) {
+        let idx = index(part, '=');
+        if (idx >= 0) {
+            params[url_decode(substr(part, 0, idx))] = url_decode(substr(part, idx + 1));
+        }
+    }
+    return params;
+}
+
+function shell_quote(str) {
+    return "'" + replace(str, "'", "'\\''") + "'";
+}
+
+function is_private_ipv4(ip) {
+    let m = match(ip, /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (!m) return false;
+    let a = int(m[1]), b = int(m[2]);
+    if (a == 0 || a == 10 || a == 127) return true;
+    if (a == 169 && b == 254) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    return false;
+}
+
+function validate_url(raw_url) {
+    if (!raw_url || length(raw_url) > 2048) return null;
+    if (match(raw_url, /[\r\n\t\x01-\x1f\x7f ]/)) return null;
+    let m = match(raw_url, /^(https?):\/\/([^\/?#]+)([^ \t\r\n]*)$/i);
+    if (!m) return null;
+    let authority = m[2];
+    let at_idx = index(authority, '@');
+    if (at_idx >= 0) authority = substr(authority, at_idx + 1);
+    let host = authority;
+    let colon = index(host, ':');
+    if (colon >= 0) host = substr(host, 0, colon);
+    let lh = lc(host);
+    if (lh == '' || lh == 'localhost' || match(lh, /\.(local|lan|internal|home|arpa)$/)) return null;
+    if (is_private_ipv4(lh)) return null;
+    return { url: lc(m[1]) + '://' + authority + (m[3] || '/'), base: lc(m[1]) + '://' + authority, host: host };
+}
+
+function clean_text(s) {
+    let t = replace(s, /<[^>]+>/g, ' ');
+    t = replace(t, /&nbsp;/g, ' ');
+    t = replace(t, /&amp;/g, '&');
+    t = replace(t, /&lt;/g, '<');
+    t = replace(t, /&gt;/g, '>');
+    t = replace(t, /&quot;/g, '"');
+    t = replace(t, /&#39;|&#x27;/gi, "'");
+    t = replace(t, /&#8217;|&#x2019;|&rsquo;/gi, "'");
+    t = replace(t, /&#8220;|&#8221;|&ldquo;|&rdquo;/gi, '"');
+    t = replace(t, /[ \t\r\n]+/g, ' ');
+    return trim(t);
+}
+
+function resolve_url(href, base, full_url) {
+    if (!href) return '';
+    href = trim(href);
+    if (match(href, /^https?:\/\//i)) return href;
+    if (substr(href, 0, 2) == '//') return 'https:' + href;
+    if (substr(href, 0, 1) == '/') return base + href;
+    let ls = rindex(full_url, '/');
+    return ((ls > 8) ? substr(full_url, 0, ls + 1) : (base + '/')) + href;
+}
+
+function html_links_to_md(s, base, full_url) {
+    let parts = split(s, '<a ');
+    if (length(parts) <= 1) return clean_text(s);
+    let out = [clean_text(parts[0])];
+    for (let i = 1; i < length(parts); i++) {
+        let p = parts[i];
+        let end = index(lc(p), '</a>');
+        if (end < 0) { push(out, clean_text(p)); continue; }
+        let inner_part = substr(p, 0, end);
+        let after = substr(p, end + 4);
+        let gt = index(inner_part, '>');
+        if (gt < 0) { push(out, clean_text(p)); continue; }
+        let attrs = substr(inner_part, 0, gt);
+        let txt = clean_text(substr(inner_part, gt + 1));
+        let hm = match(attrs, /href=["']([^"']+)["']/i);
+        if (hm && txt != '' && substr(hm[1], 0, 1) != '#' && substr(lc(hm[1]), 0, 11) != 'javascript:') {
+            push(out, '[' + txt + '](' + resolve_url(hm[1], base, full_url) + ')');
+        } else {
+            push(out, txt);
+        }
+        push(out, clean_text(after));
+    }
+    return trim(replace(join(' ', out), /[ \t]+/g, ' '));
+}
+
+let qs = getenv('QUERY_STRING') || '';
+let params = parse_query(qs);
+let raw_url_param = trim(params.url || '');
+if (raw_url_param == '') {
+    printf("Status: 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Router Markdown Gateway</title><style>body{font-family:system-ui,sans-serif;max-width:600px;margin:40px auto;padding:16px;background:#f8fafc;color:#0f172a}input{width:100%%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;margin:8px 0;box-sizing:border-box}button{background:#0284c7;color:#fff;border:none;padding:10px 16px;border-radius:8px;font-weight:600;cursor:pointer}</style></head><body><h2>Router Markdown Gateway</h2><p>Used automatically by KOReader <code>webbrowser.koplugin</code>. Paste a URL below to preview:</p><form method='get' action='/cgi-bin/md'><input type='url' name='url' required placeholder='https://en.wikipedia.org/wiki/OpenWrt'><button type='submit'>Convert to Markdown</button></form></body></html>\n");
+    exit(0);
+}
+let parsed = validate_url(raw_url_param);
+if (!parsed) {
+    printf("Status: 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nInvalid or blocked URL.\n");
+    exit(0);
+}
+
+let cmd = 'curl -L -sS --compressed --max-time 15 -b "" -c /dev/null --proto =http,https --proto-redir =http,https' +
+    ' -A ' + shell_quote('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36') +
+    ' -e ' + shell_quote('https://www.google.com/') +
+    ' ' + shell_quote(parsed.url) + ' 2>&1';
+
+let cp = popen(cmd, 'r');
+let raw = cp ? (cp.read('all') || '') : '';
+let rc = cp ? cp.close() : 1;
+
+if (rc != 0 || length(raw) < 50) {
+    printf("Status: 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nUpstream fetch failed (%d).\n", rc);
+    exit(0);
+}
+
+// Extract JSON-LD articleBody & title
+let jld_body = '';
+let jld_title = '';
+let sc_parts = split(raw, '<script');
+for (let i = 1; i < length(sc_parts); i++) {
+    let gt = index(sc_parts[i], '>');
+    if (gt < 0) continue;
+    if (index(lc(substr(sc_parts[i], 0, gt)), 'application/ld+json') < 0) continue;
+    let end = index(lc(sc_parts[i]), '</script>');
+    if (end < 0) continue;
+    try {
+        let data = json(trim(substr(sc_parts[i], gt + 1, end - (gt + 1))));
+        let items = (type(data) == 'array') ? data : (data['@graph'] ? data['@graph'] : [data]);
+        for (let it in items) {
+            if (type(it) != 'object') continue;
+            if (it.headline && !jld_title) jld_title = ('' + it.headline);
+            if (it.articleBody && length('' + it.articleBody) > length(jld_body)) jld_body = ('' + it.articleBody);
+        }
+    } catch (e) {}
+}
+
+let tm = match(raw, /<title[^>]*>([^<]*)<\/title>/is);
+let title = jld_title || (tm ? clean_text(tm[1]) : parsed.host);
+
+// Strip heavy non-content tags in O(n)
+let chunks = split(raw, '<');
+let kept = [];
+let skip_end = '';
+let skip_tags = { script:'/script', style:'/style', noscript:'/noscript', iframe:'/iframe', svg:'/svg', nav:'/nav', footer:'/footer', aside:'/aside', form:'/form', button:'/button' };
+for (let i = 1; i < length(chunks); i++) {
+    let ch = chunks[i];
+    let m = match(ch, /^(\/?[a-zA-Z0-9]+)([ \t\r\n>\/]|$)/);
+    let tag = m ? lc(m[1]) : '';
+    if (skip_end != '') { if (tag == skip_end) skip_end = ''; continue; }
+    if (tag && skip_tags[tag]) {
+        let gt = index(ch, '>');
+        if (gt < 0 || substr(ch, gt - 1, 1) != '/') skip_end = skip_tags[tag];
+        continue;
+    }
+    push(kept, '<' + ch);
+}
+let h = join('', kept);
+
+// Narrow to <article> only if there is a single <article> (not a homepage with many article cards), else <main>
+let scope = h;
+let art_sp = split(h, '<article');
+if (length(art_sp) == 2) {
+    let rest = art_sp[1];
+    let gt = index(rest, '>');
+    let end = index(lc(rest), '</article>');
+    if (gt >= 0 && end > gt && length(clean_text(substr(rest, gt + 1, end - (gt + 1)))) > 300) {
+        scope = substr(rest, gt + 1, end - (gt + 1));
+    }
+} else {
+    let main_sp = split(h, '<main');
+    if (length(main_sp) >= 2) {
+        let rest = main_sp[1];
+        let gt = index(rest, '>');
+        let end = index(lc(rest), '</main>');
+        if (gt >= 0 && end > gt && length(clean_text(substr(rest, gt + 1, end - (gt + 1)))) > 300) {
+            scope = substr(rest, gt + 1, end - (gt + 1));
+        }
+    }
+}
+
+let md_lines = ['# ' + title, '', 'Source: ' + parsed.url, ''];
+let want = { h1:1, h2:1, h3:1, h4:1, p:1, blockquote:1, li:1, pre:1 };
+let schunks = split(scope, '<');
+let cur_tag = '', cur_buf = [];
+for (let i = 1; i < length(schunks); i++) {
+    let ch = schunks[i];
+    let m = match(ch, /^(\/?[a-zA-Z0-9]+)([ \t\r\n>\/]|$)/);
+    let tag = m ? lc(m[1]) : '';
+    if (cur_tag == '') {
+        if (tag && want[tag]) { cur_tag = tag; cur_buf = ['<' + ch]; }
+    } else {
+        push(cur_buf, '<' + ch);
+        if (tag == '/' + cur_tag) {
+            let block = join('', cur_buf);
+            let txt = html_links_to_md(block, parsed.base, parsed.url);
+            if (cur_tag == 'h1' && txt != '') push(md_lines, '# ' + txt, '');
+            else if (cur_tag == 'h2' && txt != '') push(md_lines, '## ' + txt, '');
+            else if ((cur_tag == 'h3' || cur_tag == 'h4') && txt != '') push(md_lines, '### ' + txt, '');
+            else if (cur_tag == 'blockquote' && txt != '') push(md_lines, '> ' + txt, '');
+            else if (cur_tag == 'li' && txt != '') push(md_lines, '- ' + txt);
+            else if (cur_tag == 'pre' && txt != '') push(md_lines, '```', txt, '```', '');
+            else if (length(txt) >= 20) push(md_lines, txt, '');
+            cur_tag = ''; cur_buf = [];
+        }
+    }
+}
+
+let md_out = join('\n', md_lines);
+if (length(jld_body) > length(md_out) && length(jld_body) > 400) {
+    md_out = '# ' + title + '\n\nSource: ' + parsed.url + '\n\n' + jld_body + '\n';
+}
+
+printf("Status: 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nCache-Control: no-cache\r\n\r\n%s\n", md_out);

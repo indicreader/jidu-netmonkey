@@ -1,0 +1,13 @@
+#!/bin/sh
+# Hotplug hook: re-attach nftables inet netmonkey table on fw4/iface reload
+# when /tmp/netmonkey.enabled is present and Privoxy is healthy on 127.0.0.1:8118.
+
+[ "${ACTION:-reload}" = "ifup" ] || [ "${ACTION:-reload}" = "reload" ] || exit 0
+[ -f /tmp/netmonkey.enabled ] || exit 0
+
+if [ -x /usr/local/bin/netmonkey ]; then
+    HTTP_CODE=$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8118/ 2>/dev/null || echo "000")
+    if pidof privoxy >/dev/null 2>&1 && [ "$HTTP_CODE" != "000" ]; then
+        /usr/local/bin/netmonkey on >/dev/null 2>&1 || true
+    fi
+fi

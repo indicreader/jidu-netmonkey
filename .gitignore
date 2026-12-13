@@ -1,0 +1,10 @@
+.env
+*.pem
+*.key
+*.bak
+*.lkg
+.pin
+.token_vault.json
+.token_persistent_macs
+node_modules/
+tools/gf_583918_orig.user.js

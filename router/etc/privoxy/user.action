@@ -1,0 +1,73 @@
+# JIDU6811 Network Monkey - Privoxy Actions
+# 1. Default: prevent compression on HTML so filter regexes work, strip CSP headers, apply netmonkey filter
+{+prevent-compression \
+ +client-header-tagger{kindle-ua} \
+ +crunch-server-header{Content-Security-Policy} \
+ +crunch-server-header{Content-Security-Policy-Report-Only} \
+ +filter{netmonkey-inject} \
+ +filter{netmonkey-strip-meta-csp}}
+/
+
+# 2. Whitelist local router admin/control board & connectivity probes
+{-filter -block -crunch-incoming-cookies -crunch-outgoing-cookies}
+192.168.1.1
+.192.168.1.1
+
+{-filter -prevent-compression}
+.connectivitycheck.gstatic.com
+.captive.apple.com
+.msftconnecttest.com
+.detectportal.firefox.com
+
+# 3. Bypass binary media, streaming manifests/segments, images, archives, and documents
+{-filter -prevent-compression}
+/.*\.(mp4|mkv|webm|avi|mov|mp3|flac|aac|m3u8|ts|mpd|m4s|jpg|jpeg|png|webp|gif|svg|ico|woff2?|zip|tar|gz|xz|7z|rar|apk|iso|bin|img|pdf|epub|mobi|azw3)(\?.*)?$
+
+# 4. BPC-style Metered News Cookie Crunch & Google Referer Spoof
+{+crunch-incoming-cookies +crunch-outgoing-cookies +hide-referer{https://www.google.com/}}
+.thehindu.com
+.thgim.com
+.indianexpress.com
+.livemint.com
+.business-standard.com
+.economictimes.indiatimes.com
+.financialexpress.com
+.hindustantimes.com
+.indiatoday.in
+.ndtvprofit.com
+.barandbench.com
+.livelaw.in
+.newslaundry.com
+.caravanmagazine.in
+.outlookindia.com
+.swarajyamag.com
+.inc42.com
+.theken.com
+.nytimes.com
+.washingtonpost.com
+.economist.com
+.ft.com
+.bloomberg.com
+.medium.com
+
+# 5. Kindle / Silk User-Agent Server-Side HTML Diet
+{+filter{kindle-diet} -filter{netmonkey-inject}}
+TAG:^KINDLE-DEVICE$
+
+# 6. Banking, UPI, Govt Auth & Pinning-Sensitive Domains
+# Note: OpenWrt's stock privoxy-4.2.0-r1 binary is built without FEATURE_HTTPS_INSPECTION.
+# If you install a custom Privoxy build with --enable-https-inspection, add +https-inspection
+# to section 1 and uncomment {-https-inspection} below:
+# {-https-inspection}
+# .onlinesbi.sbi
+# .icicibank.com
+# .hdfcbank.com
+# .axisbank.com
+# .upi
+# .digilocker.gov.in
+# .incometax.gov.in
+# .uidai.gov.in
+# .google.com
+# .googleapis.com
+# .gstatic.com
+# .amazon.com

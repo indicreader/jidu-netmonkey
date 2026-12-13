@@ -1,0 +1,10 @@
+{
+  "admin/services/netmonkey": {
+    "title": "NetMonkey",
+    "order": 90,
+    "action": {
+      "type": "view",
+      "path": "netmonkey/dashboard"
+    }
+  }
+}

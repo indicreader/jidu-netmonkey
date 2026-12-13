@@ -1,0 +1,725 @@
+#!/bin/sh
+# JIDU6811 Network Monkey - Master CLI & 4-Layer Safety Valve
+# POSIX /bin/sh compatible with OpenWrt BusyBox ash.
+
+set -eu
+
+USB_BASE="/mnt/sda1/share/userscripts"
+CORE_JS="$USB_BASE/core.js"
+PROFILES_DIR="$USB_BASE/profiles"
+PLUGINS_DIR="$USB_BASE/plugins"
+BACKUPS_DIR="$USB_BASE/backups"
+LKG_FILTER="$BACKUPS_DIR/user.filter.lkg"
+
+PRIVOXY_DIR="/etc/privoxy"
+PRIVOXY_CONF="/var/etc/privoxy.conf"
+[ -f "$PRIVOXY_CONF" ] || PRIVOXY_CONF="$PRIVOXY_DIR/config"
+PRIVOXY_FILTER="$PRIVOXY_DIR/user.filter"
+PRIVOXY_TEMPLATE="$PRIVOXY_DIR/user.filter.template"
+STATE_FLAG="/tmp/netmonkey.enabled"
+LAN_IFACE="${NETMONKEY_LAN_IFACE:-br-lan}"
+ROUTER_IP="${NETMONKEY_ROUTER_IP:-192.168.1.1}"
+
+log_msg() {
+    printf '[netmonkey] %s\n' "$1"
+}
+
+err_msg() {
+    printf '[netmonkey] ERROR: %s\n' "$1" >&2
+}
+
+b64_encode_file() {
+    if command -v base64 >/dev/null 2>&1; then
+        base64 "$1" | tr -d '\r\n'
+    else
+        ucode - "$1" <<'UCEOF'
+import { open } from 'fs';
+let f = open(ARGV[0], 'r');
+if (f) { print(b64enc(f.read('all') || '')); f.close(); }
+UCEOF
+    fi
+}
+
+attach_nft() {
+    nft delete table inet netmonkey 2>/dev/null || true
+    nft -f - <<EOF
+table inet netmonkey {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname != "$LAN_IFACE" return
+        ip saddr 192.168.20.0/24 return
+        ip saddr != 192.168.1.0/24 return
+        ether saddr 0c:f0:7b:ea:f2:b6 return
+        ip saddr 192.168.1.167 return
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } return
+        ip6 daddr { ::1, fe80::/10, fc00::/7 } return
+        meta nfproto ipv4 tcp dport 80 dnat ip to $ROUTER_IP:8118
+        meta nfproto ipv6 tcp dport 80 redirect to :8118
+    }
+    chain input_guard {
+        type filter hook input priority filter - 5; policy accept;
+        ip saddr 192.168.20.0/24 tcp dport { 8090, 8118 } drop
+    }
+}
+EOF
+}
+
+detach_nft() {
+    nft delete table inet netmonkey 2>/dev/null || true
+}
+
+cmd_on() {
+    if ! pidof privoxy >/dev/null 2>&1; then
+        /etc/init.d/privoxy start >/dev/null 2>&1 || true
+        sleep 1
+    fi
+    if ! pidof privoxy >/dev/null 2>&1; then
+        err_msg "Privoxy is not running; refusing to attach nftables intercept."
+        exit 1
+    fi
+    attach_nft
+    touch "$STATE_FLAG"
+    log_msg "Intercept ON (table inet netmonkey attached on $LAN_IFACE -> $ROUTER_IP:8118 / [::]:8118)"
+}
+
+cmd_off() {
+    detach_nft
+    rm -f "$STATE_FLAG"
+    log_msg "Intercept OFF (table inet netmonkey removed)"
+}
+
+cmd_status() {
+    privoxy_state="stopped"
+    pidof privoxy >/dev/null 2>&1 && privoxy_state="running"
+    nft_state="inactive"
+    nft list table inet netmonkey >/dev/null 2>&1 && nft_state="active"
+    flag_state="disabled"
+    [ -f "$STATE_FLAG" ] && flag_state="enabled"
+    printf 'privoxy=%s\nnftables=%s\nflag=%s\nusb_mounted=%s\n' \
+        "$privoxy_state" "$nft_state" "$flag_state" \
+        "$([ -d "$USB_BASE" ] && echo yes || echo no)"
+}
+
+# Inject loop-step guard (__ops > 50000) into experimental plugin while/for loops
+guard_plugin_loops() {
+    awk '
+    BEGIN { print "var __ops=0;" }
+    {
+        line = $0
+        gsub(/while[ \t]*\([^)]*\)[ \t]*\{/, "& if(++__ops>50000)throw new Error(\"Loop budget exceeded\");", line)
+        gsub(/for[ \t]*\([^)]*\)[ \t]*\{/, "& if(++__ops>50000)throw new Error(\"Loop budget exceeded\");", line)
+        print line
+    }' "$1"
+}
+
+cmd_rebuild() {
+    if [ ! -d "$USB_BASE" ]; then
+        err_msg "USB directory $USB_BASE is not mounted. Aborting rebuild."
+        exit 1
+    fi
+    if [ ! -f "$PRIVOXY_TEMPLATE" ]; then
+        err_msg "Missing Privoxy template $PRIVOXY_TEMPLATE"
+        exit 1
+    fi
+
+    mkdir -p "$BACKUPS_DIR"
+    if [ -f "$PRIVOXY_FILTER" ]; then
+        cp -f "$PRIVOXY_FILTER" "$LKG_FILTER"
+        log_msg "Backed up LKG filter to $LKG_FILTER"
+    fi
+
+    BUNDLE_JS="/tmp/netmonkey.bundle.js"
+    TMP_FILTER="/tmp/user.filter.new"
+    : > "$BUNDLE_JS"
+
+    # Idempotency guard & throttled MutationObserver helper (max 10 callbacks/sec)
+    cat >> "$BUNDLE_JS" <<'EOF'
+(function(){
+if (window.__jm_boot) { return; }
+window.__jm_boot = true;
+window.JM = window.JM || {};
+window.JM.tripped = window.JM.tripped || [];
+window.JM.observe = function(target, opts, fn) {
+  if (!target || typeof MutationObserver === "undefined") return null;
+  var last = 0, timer = null;
+  var obs = new MutationObserver(function(muts) {
+    var now = Date.now();
+    if (now - last >= 100) {
+      last = now;
+      try { fn(muts); } catch (e) {}
+    } else if (!timer) {
+      timer = setTimeout(function() {
+        timer = null;
+        last = Date.now();
+        try { fn(muts); } catch (e) {}
+      }, 100 - (now - last));
+    }
+  });
+  obs.observe(target, opts || { childList: true, subtree: true });
+  return obs;
+};
+// Tampermonkey / Greasemonkey compatibility layer (preserve Violentmonkey native GM_* when present)
+if (typeof window.unsafeWindow === "undefined") window.unsafeWindow = window;
+window.JM.menuCommands = window.JM.menuCommands || [];
+if (typeof window.GM_info === "undefined") window.GM_info = { scriptHandler: "NetMonkey", version: "1.0" };
+if (typeof window.GM_addStyle === "undefined") window.GM_addStyle = function(css) {
+  var s = document.createElement("style");
+  s.textContent = String(css || "");
+  (document.head || document.documentElement).appendChild(s);
+  return s;
+};
+if (typeof window.GM_getValue === "undefined") window.GM_getValue = function(k, def) {
+  try {
+    var v = localStorage.getItem("__gm_" + k);
+    return v === null ? def : JSON.parse(v);
+  } catch (e) { return def; }
+};
+if (typeof window.GM_setValue === "undefined") window.GM_setValue = function(k, v) {
+  try { localStorage.setItem("__gm_" + k, JSON.stringify(v)); } catch (e) {}
+};
+if (typeof window.GM_deleteValue === "undefined") window.GM_deleteValue = function(k) {
+  try { localStorage.removeItem("__gm_" + k); } catch (e) {}
+};
+if (typeof window.GM_listValues === "undefined") window.GM_listValues = function() {
+  var out = [];
+  try {
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf("__gm_") === 0) out.push(k.slice(5));
+    }
+  } catch (e) {}
+  return out;
+};
+if (typeof window.GM_registerMenuCommand === "undefined") window.GM_registerMenuCommand = function(name, fn) {
+  window.JM.menuCommands.push({ name: name, fn: fn });
+};
+if (typeof window.GM_openInTab === "undefined") window.GM_openInTab = function(url) { window.open(url, "_blank"); };
+if (typeof window.GM_setClipboard === "undefined") window.GM_setClipboard = function(txt) {
+  try { if (navigator.clipboard) navigator.clipboard.writeText(String(txt || "")); } catch (e) {}
+};
+if (typeof window.GM_xmlhttpRequest === "undefined") window.GM_xmlhttpRequest = function(opts) {
+  if (!opts || !opts.url) return;
+  var xhr = new XMLHttpRequest();
+  xhr.open(opts.method || "GET", opts.url, true);
+  if (opts.headers) {
+    for (var h in opts.headers) {
+      if (Object.prototype.hasOwnProperty.call(opts.headers, h)) {
+        try { xhr.setRequestHeader(h, opts.headers[h]); } catch (e) {}
+      }
+    }
+  }
+  xhr.onload = function() {
+    if (opts.onload) opts.onload({ status: xhr.status, statusText: xhr.statusText, responseText: xhr.responseText, response: xhr.response, finalUrl: xhr.responseURL || opts.url });
+  };
+  xhr.onerror = function(e) { if (opts.onerror) opts.onerror(e); };
+  xhr.send(opts.data || null);
+};
+window.GM = {
+  info: window.GM_info,
+  addStyle: window.GM_addStyle,
+  getValue: function(k, d) { return Promise.resolve(window.GM_getValue(k, d)); },
+  setValue: function(k, v) { window.GM_setValue(k, v); return Promise.resolve(); },
+  deleteValue: function(k) { window.GM_deleteValue(k); return Promise.resolve(); },
+  listValues: function() { return Promise.resolve(window.GM_listValues()); },
+  xmlHttpRequest: window.GM_xmlhttpRequest
+};
+window.__jmMatchUrl = function(href, inc, exc) {
+  function toRe(p) {
+    if (p === "<all_urls>") return /^https?:\/\/.*/i;
+    var esc = String(p).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    return new RegExp("^" + esc + "$", "i");
+  }
+  if (exc && exc.length) {
+    for (var j = 0; j < exc.length; j++) { if (toRe(exc[j]).test(href)) return false; }
+  }
+  if (!inc || !inc.length) return true;
+  for (var i = 0; i < inc.length; i++) { if (toRe(inc[i]).test(href)) return true; }
+  return false;
+};
+EOF
+
+    # Inject Adult-LAN Session Token Vault (chmod 600 on USB) if present
+    TOKEN_VAULT="$USB_BASE/.token_vault.json"
+    if [ -s "$TOKEN_VAULT" ]; then
+        printf 'window.__NETMONKEY_TOKEN_VAULT__ = ' >> "$BUNDLE_JS"
+        cat "$TOKEN_VAULT" >> "$BUNDLE_JS"
+        printf ';\n' >> "$BUNDLE_JS"
+    else
+        printf 'window.__NETMONKEY_TOKEN_VAULT__ = {};\n' >> "$BUNDLE_JS"
+    fi
+
+    if [ -f "$USB_BASE/core/core.js" ]; then
+        log_msg "Including core/core.js"
+        cat "$USB_BASE/core/core.js" >> "$BUNDLE_JS"
+        printf '\n' >> "$BUNDLE_JS"
+    elif [ -f "$CORE_JS" ]; then
+        log_msg "Including core.js"
+        cat "$CORE_JS" >> "$BUNDLE_JS"
+        printf '\n' >> "$BUNDLE_JS"
+    fi
+
+    if [ -d "$PROFILES_DIR" ]; then
+        for prof in "$PROFILES_DIR"/*.js; do
+            [ -f "$prof" ] || continue
+            pname=$(basename "$prof" .js)
+            log_msg "Including profile: $pname"
+            printf '\ntry {\n' >> "$BUNDLE_JS"
+            cat "$prof" >> "$BUNDLE_JS"
+            printf '\n} catch(e) { window.JM.tripped.push("profile:%s"); }\n' "$pname" >> "$BUNDLE_JS"
+        done
+    fi
+
+    if [ -d "$PLUGINS_DIR" ]; then
+        for plug in "$PLUGINS_DIR"/*.js; do
+            [ -f "$plug" ] || continue
+            pname=$(basename "$plug" .js)
+            log_msg "Wrapping plugin with 4-layer safety valve: $pname"
+            TM_INC=$(awk '/==UserScript==/,/==\/UserScript==/{ if ($0 ~ /@(match|include)[ \t]+/) { sub(/^.*@(match|include)[ \t]+/, ""); gsub(/\r/, ""); gsub(/"/, "\\\""); printf "\"%s\",", $0 } }' "$plug" | sed 's/,$//')
+            TM_EXC=$(awk '/==UserScript==/,/==\/UserScript==/{ if ($0 ~ /@exclude[ \t]+/) { sub(/^.*@exclude[ \t]+/, ""); gsub(/\r/, ""); gsub(/"/, "\\\""); printf "\"%s\",", $0 } }' "$plug" | sed 's/,$//')
+            TMP_PLUG="/tmp/netmonkey.plug.js"
+            : > "$TMP_PLUG"
+            # Auto-bundle @require dependencies (cached on USB libs/)
+            mkdir -p "$USB_BASE/libs"
+            REQ_URLS=$(awk '/==UserScript==/,/==\/UserScript==/{ if ($0 ~ /@require[ \t]+/) { sub(/^.*@require[ \t]+/, ""); gsub(/\r/, ""); print } }' "$plug")
+            for rurl in $REQ_URLS; do
+                case "$rurl" in
+                    http://*|https://*)
+                        rhash=$(printf '%s' "$rurl" | md5sum | awk '{print $1}')
+                        rcache="$USB_BASE/libs/$rhash.js"
+                        if [ ! -s "$rcache" ] && command -v curl >/dev/null 2>&1; then
+                            log_msg "Fetching @require: $rurl"
+                            curl -fsSL --max-time 10 "$rurl" -o "$rcache.tmp" 2>/dev/null && mv -f "$rcache.tmp" "$rcache" || rm -f "$rcache.tmp"
+                        fi
+                        if [ -s "$rcache" ]; then
+                            cat "$rcache" >> "$TMP_PLUG"
+                            printf '\n;\n' >> "$TMP_PLUG"
+                        fi
+                        ;;
+                esac
+            done
+            guard_plugin_loops "$plug" >> "$TMP_PLUG"
+            PLUG_B64=$(b64_encode_file "$TMP_PLUG")
+            rm -f "$TMP_PLUG"
+            cat >> "$BUNDLE_JS" <<EOF
+(function(){
+  if (!window.__jmMatchUrl(location.href, [${TM_INC}], [${TM_EXC}])) return;
+  var __key = "__jm_tripped_${pname}";
+  try {
+    if (window.sessionStorage && sessionStorage.getItem(__key) === "1") {
+      window.JM.tripped.push("${pname}");
+      return;
+    }
+  } catch (e) {}
+  var __t0 = Date.now();
+  try {
+    var __src;
+    try { __src = decodeURIComponent(escape(atob("${PLUG_B64}"))); } catch (__u) { __src = atob("${PLUG_B64}"); }
+    eval(__src);
+    if (Date.now() - __t0 > 300) {
+      throw new Error("Execution budget exceeded (>300ms)");
+    }
+  } catch (__err) {
+    try { if (window.sessionStorage) sessionStorage.setItem(__key, "1"); } catch (e) {}
+    window.JM.tripped.push("${pname}");
+    try {
+      document.dispatchEvent(new CustomEvent("jm:plugin-tripped", { detail: { plugin: "${pname}", error: String(__err) } }));
+    } catch (e) {}
+  }
+})();
+EOF
+        done
+    fi
+
+    # Build lightweight Kindle-only payload (core.js + kindle.js)
+    KINDLE_JS="/tmp/netmonkey.kindle.js"
+    : > "$KINDLE_JS"
+    printf 'if (window.__jm_boot) { return; }\nwindow.__jm_boot = true;\nwindow.JM = window.JM || {};\nwindow.JM.tripped = window.JM.tripped || [];\n' >> "$KINDLE_JS"
+    # Inject Adult-LAN Session Token Vault (chmod 600 on USB) if present
+    TOKEN_VAULT="$USB_BASE/.token_vault.json"
+    if [ -s "$TOKEN_VAULT" ]; then
+        printf 'window.__NETMONKEY_TOKEN_VAULT__ = ' >> "$BUNDLE_JS"
+        cat "$TOKEN_VAULT" >> "$BUNDLE_JS"
+        printf ';\n' >> "$BUNDLE_JS"
+    else
+        printf 'window.__NETMONKEY_TOKEN_VAULT__ = {};\n' >> "$BUNDLE_JS"
+    fi
+
+    if [ -f "$USB_BASE/core/core.js" ]; then
+        cat "$USB_BASE/core/core.js" >> "$KINDLE_JS"
+        printf '\n' >> "$KINDLE_JS"
+    elif [ -f "$CORE_JS" ]; then
+        cat "$CORE_JS" >> "$KINDLE_JS"
+        printf '\n' >> "$KINDLE_JS"
+    fi
+    if [ -f "$PROFILES_DIR/kindle.js" ]; then
+        cat "$PROFILES_DIR/kindle.js" >> "$KINDLE_JS"
+        printf '\n' >> "$KINDLE_JS"
+    fi
+    KINDLE_B64=$(b64_encode_file "$KINDLE_JS")
+    rm -f "$KINDLE_JS"
+
+    # Close outer IIFE so bundle works in both <script src> and new Function()
+    printf '\n})();\n' >> "$BUNDLE_JS"
+
+    # Publish live JS bundle for Violentmonkey HTTPS Bridge (/www-netmonkey/netmonkey-bundle.js)
+    cp -f "$BUNDLE_JS" /tmp/netmonkey-bundle.js
+    chmod 644 /tmp/netmonkey-bundle.js
+    if [ -d /www-netmonkey ] && [ ! -e /www-netmonkey/netmonkey-bundle.js ]; then
+        ln -sf /tmp/netmonkey-bundle.js /www-netmonkey/netmonkey-bundle.js
+    fi
+    if [ -d /www-netmonkey ] && [ -f "$PLUGINS_DIR/token-injector.user.js" ]; then
+        ln -sf "$PLUGINS_DIR/token-injector.user.js" /www-netmonkey/token-injector.user.js
+    fi
+
+    # Base64 encode full payload to temp file (avoids ARG_MAX / awk -v limits)
+    B64_FILE="/tmp/nm.b64"
+    KB64_FILE="/tmp/nm.kb64"
+    b64_encode_file "$BUNDLE_JS" > "$B64_FILE"
+    rm -f "$BUNDLE_JS"
+    printf '%s' "$KINDLE_B64" > "$KB64_FILE"
+
+    if [ ! -s "$B64_FILE" ]; then
+        err_msg "Base64 payload is empty. Restoring LKG."
+        rm -f "$B64_FILE" "$KB64_FILE"
+        cmd_rollback
+        exit 1
+    fi
+
+    # Build /tmp/user.filter.new safely reading payloads from files
+    awk -v bf="$B64_FILE" -v kbf="$KB64_FILE" '
+    BEGIN {
+        getline b64 < bf; close(bf);
+        getline kb64 < kbf; close(kbf);
+    }
+    {
+        gsub(/__B64_PAYLOAD__/, b64)
+        gsub(/__KINDLE_B64_PAYLOAD__/, kb64)
+        print
+    }' "$PRIVOXY_TEMPLATE" > "$TMP_FILTER"
+    rm -f "$B64_FILE" "$KB64_FILE"
+
+    if [ ! -s "$TMP_FILTER" ]; then
+        err_msg "Compiled filter $TMP_FILTER is empty. Restoring LKG."
+        rm -f "$TMP_FILTER"
+        cmd_rollback
+        exit 1
+    fi
+
+    if command -v privoxy >/dev/null 2>&1 && [ -f "$PRIVOXY_CONF" ]; then
+        TMP_CONF="/tmp/privoxy-test.conf"
+        sed "s|filterfile[ \t]*user\.filter|filterfile $TMP_FILTER|" "$PRIVOXY_CONF" > "$TMP_CONF"
+        if ! TEST_ERR=$(privoxy --config-test "$TMP_CONF" 2>&1); then
+            err_msg "Privoxy --config-test failed! Keeping LKG. Details: $TEST_ERR"
+            rm -f "$TMP_CONF" "$TMP_FILTER"
+            cmd_rollback || true
+            exit 1
+        fi
+        rm -f "$TMP_CONF"
+    fi
+
+    mv -f "$TMP_FILTER" "$PRIVOXY_FILTER"
+    if pidof privoxy >/dev/null 2>&1; then
+        kill -HUP "$(pidof privoxy)" 2>/dev/null || /etc/init.d/privoxy restart >/dev/null 2>&1 || true
+    fi
+    log_msg "Atomic rebuild complete and Privoxy reloaded."
+}
+
+cmd_rollback() {
+    if [ -f "$LKG_FILTER" ]; then
+        cp -f "$LKG_FILTER" "$PRIVOXY_FILTER"
+        if pidof privoxy >/dev/null 2>&1; then
+            kill -HUP "$(pidof privoxy)" 2>/dev/null || /etc/init.d/privoxy restart >/dev/null 2>&1 || true
+        fi
+        log_msg "Restored LKG filter from $LKG_FILTER"
+    else
+        err_msg "No LKG backup found at $LKG_FILTER"
+        return 1
+    fi
+}
+
+cmd_healthcheck() {
+    # Fail-open watchdog: if Privoxy process is dead or port 8118 hangs (>2s), tear down nftables & rollback
+    if [ ! -f "$STATE_FLAG" ]; then
+        exit 0
+    fi
+    HTTP_CODE=$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8118/ 2>/dev/null || echo "000")
+    if ! pidof privoxy >/dev/null 2>&1 || [ "$HTTP_CODE" = "000" ]; then
+        err_msg "Healthcheck failed on http://127.0.0.1:8118 (code=$HTTP_CODE)! Failing open..."
+        detach_nft
+        rm -f "$STATE_FLAG"
+        cmd_rollback || true
+        exit 1
+    fi
+}
+
+cmd_cert_gen() {
+    CA_DIR="/etc/privoxy/ca"
+    CA_KEY="$CA_DIR/netmonkey-ca.key"
+    CA_CRT="$CA_DIR/netmonkey-ca.crt"
+    USB_CA_DIR="$USB_BASE/ca"
+    mkdir -p "$CA_DIR" "$USB_CA_DIR"
+
+    if ! command -v openssl >/dev/null 2>&1; then
+        err_msg "openssl not installed; run apk add --no-cache openssl-util ca-bundle."
+        exit 1
+    fi
+
+    if [ ! -f "$CA_KEY" ] || [ ! -f "$CA_CRT" ]; then
+        openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
+            -keyout "$CA_KEY" \
+            -out "$CA_CRT" \
+            -subj "/CN=JIDU6811 Network Monkey Root CA"
+        log_msg "Generated RSA-2048 Root CA in $CA_DIR"
+    else
+        log_msg "Root CA already exists in $CA_DIR"
+    fi
+
+    chown -R privoxy:privoxy "$CA_DIR" 2>/dev/null || true
+    chmod 700 "$CA_DIR"
+    chmod 600 "$CA_KEY"
+    chmod 644 "$CA_CRT"
+    cp -f "$CA_CRT" "$USB_CA_DIR/netmonkey-ca.crt" 2>/dev/null || true
+}
+
+cmd_enable_https() {
+    cmd_cert_gen
+    if command -v uci >/dev/null 2>&1; then
+        uci set privoxy.privoxy.buffer_limit="2048"
+        uci set privoxy.privoxy.accept_intercepted_requests="1"
+
+        uci delete privoxy.privoxy.listen_address 2>/dev/null || true
+        uci add_list privoxy.privoxy.listen_address="127.0.0.1:8118"
+        uci add_list privoxy.privoxy.listen_address="192.168.1.1:8118"
+        uci add_list privoxy.privoxy.listen_address="[::1]:8118"
+
+        uci delete privoxy.privoxy.permit_access 2>/dev/null || true
+        uci add_list privoxy.privoxy.permit_access="127.0.0.1"
+        uci add_list privoxy.privoxy.permit_access="192.168.1.0/24"
+
+        if ! uci get privoxy.privoxy.filterfile 2>/dev/null | grep -q "user.filter"; then
+            uci add_list privoxy.privoxy.filterfile="user.filter"
+        fi
+        if ! uci get privoxy.privoxy.actionsfile 2>/dev/null | grep -q "user.action"; then
+            uci add_list privoxy.privoxy.actionsfile="user.action"
+        fi
+
+        # Probe whether Privoxy supports FEATURE_HTTPS_INSPECTION
+        HAS_TLS=0
+        if privoxy --version 2>/dev/null | grep -q "FEATURE_HTTPS_INSPECTION.*Yes"; then
+            HAS_TLS=1
+        else
+            HTTPS_TEST_CONF="/tmp/privoxy-https-probe.conf"
+            printf 'confdir /etc/privoxy\nca-directory /tmp/privoxy-certs\n' > "$HTTPS_TEST_CONF"
+            if privoxy --config-test "$HTTPS_TEST_CONF" >/dev/null 2>&1 && ! privoxy --config-test "$HTTPS_TEST_CONF" 2>&1 | grep -qiE 'Error:|unrecognized directive'; then
+                HAS_TLS=1
+            fi
+            rm -f "$HTTPS_TEST_CONF"
+        fi
+
+        if [ "$HAS_TLS" -eq 1 ]; then
+            CERTS_DIR="$USB_BASE/certs"
+            mkdir -p "$CERTS_DIR" /tmp/privoxy-certs
+            if ! touch "$CERTS_DIR/.rw_test" 2>/dev/null; then
+                CERTS_DIR="/tmp/privoxy-certs"
+            else
+                rm -f "$CERTS_DIR/.rw_test"
+            fi
+            uci set privoxy.privoxy.ca_directory="$CERTS_DIR"
+            uci set privoxy.privoxy.ca_cert_file="/etc/privoxy/ca/netmonkey-ca.crt"
+            uci set privoxy.privoxy.ca_key_file="/etc/privoxy/ca/netmonkey-ca.key"
+            uci set privoxy.privoxy.trusted_cas_file="/etc/ssl/certs/ca-certificates.crt"
+            uci set privoxy.privoxy.elliptic_curve_keys="0"
+            log_msg "Enabled Privoxy HTTPS inspection (CA in /etc/privoxy/ca, cache in $CERTS_DIR)."
+        else
+            uci delete privoxy.privoxy.ca_directory 2>/dev/null || true
+            uci delete privoxy.privoxy.ca_cert_file 2>/dev/null || true
+            uci delete privoxy.privoxy.ca_key_file 2>/dev/null || true
+            uci delete privoxy.privoxy.trusted_cas_file 2>/dev/null || true
+            uci delete privoxy.privoxy.elliptic_curve_keys 2>/dev/null || true
+            if [ -f "$PRIVOXY_DIR/user.action" ]; then
+                sed -i 's/+https-inspection//g' "$PRIVOXY_DIR/user.action"
+            fi
+            log_msg "WARNING: Stock Privoxy lacks FEATURE_HTTPS_INSPECTION; running clean HTTP mode."
+        fi
+
+        uci commit privoxy
+        /etc/init.d/privoxy restart >/dev/null 2>&1 || true
+    fi
+}
+
+cmd_detect_bands() {
+    LEASES_FILE="${NETMONKEY_LEASES:-/tmp/dhcp.leases}"
+    PINS_FILE="$USB_BASE/device-pins.json"
+    OUI_FILE="$USB_BASE/oui-map.json"
+    CACHE_FILE="/tmp/netmonkey-bands.json"
+    TMP_24="/tmp/nm_24g.macs"
+    TMP_5G="/tmp/nm_5g.macs"
+    TMP_ROWS="/tmp/nm_dev.rows"
+    : > "$TMP_24"
+    : > "$TMP_5G"
+    : > "$TMP_ROWS"
+
+    IF_2G=""
+    IF_5G=""
+    if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+        WSTAT=$(ubus call network.wireless status 2>/dev/null || true)
+        if [ -n "$WSTAT" ]; then
+            IF_2G=$(printf '%s' "$WSTAT" | jsonfilter -e '@.*[@.config.band="2g"].interfaces[0].ifname' 2>/dev/null || true)
+            IF_5G=$(printf '%s' "$WSTAT" | jsonfilter -e '@.*[@.config.band="5g"].interfaces[0].ifname' 2>/dev/null || true)
+        fi
+    fi
+
+    collect_sta_macs() {
+        iface="$1"; target="$2"
+        [ -n "$iface" ] || return 0
+        if command -v iw >/dev/null 2>&1; then
+            iw dev "$iface" station dump 2>/dev/null | awk '/^Station /{print tolower($2)}' >> "$target"
+        elif command -v iwinfo >/dev/null 2>&1; then
+            iwinfo "$iface" assoclist 2>/dev/null | awk '/^[0-9A-Fa-f]{2}:/{print tolower($1)}' >> "$target"
+        fi
+    }
+
+    for i2 in $IF_2G; do collect_sta_macs "$i2" "$TMP_24"; done
+    for i5 in $IF_5G; do collect_sta_macs "$i5" "$TMP_5G"; done
+
+    # Fallback scan across /sys/class/net/phy*-ap* if ubus/jsonfilter yielded no interfaces
+    if [ -z "$IF_2G" ] && [ -z "$IF_5G" ]; then
+        for p in /sys/class/net/phy*-ap*; do
+            [ -e "$p" ] || continue
+            iface=$(basename "$p")
+            ch=""
+            if command -v iw >/dev/null 2>&1; then
+                ch=$(iw dev "$iface" info 2>/dev/null | awk '/channel /{print $2; exit}')
+            fi
+            if [ -n "$ch" ]; then
+                if [ "$ch" -lt 15 ] 2>/dev/null; then
+                    collect_sta_macs "$iface" "$TMP_24"
+                elif [ "$ch" -ge 36 ] 2>/dev/null; then
+                    collect_sta_macs "$iface" "$TMP_5G"
+                fi
+            fi
+        done
+    fi
+
+    # Build deduplicated rows: ip|mac|hostname (DHCP leases first, then ip neigh br-lan)
+    if [ -f "$LEASES_FILE" ]; then
+        while read -r ts mac ip host cid; do
+            [ -z "$ip" ] && continue
+            lmac=$(printf '%s' "$mac" | tr 'A-Z' 'a-z')
+            printf '%s|%s|%s\n' "$ip" "$lmac" "${host:-*}" >> "$TMP_ROWS"
+        done < "$LEASES_FILE"
+    fi
+
+    if command -v ip >/dev/null 2>&1; then
+        ip neigh show dev "$LAN_IFACE" 2>/dev/null | awk '
+        /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/ && /lladdr/ && /(REACHABLE|STALE|DELAY)/ {
+            ip = $1
+            mac = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i == "lladdr" && (i + 1) <= NF) { mac = tolower($(i + 1)); break }
+            }
+            if (mac != "") printf "%s|%s|*\n", ip, mac
+        }' >> "$TMP_ROWS"
+    fi
+
+    pins_raw="{}"
+    [ -f "$PINS_FILE" ] && pins_raw=$(tr -d '\r\n' < "$PINS_FILE" | tr 'A-Z' 'a-z')
+    oui_raw="{}"
+    [ -f "$OUI_FILE" ] && oui_raw=$(tr -d '\r\n' < "$OUI_FILE" | tr 'A-Z' 'a-z')
+
+    OUT_JSON="["
+    first=1
+    SEEN_MACS=""
+    while IFS='|' read -r ip lmac host; do
+        [ -z "$ip" ] || [ -z "$lmac" ] && continue
+        case " $SEEN_MACS " in
+            *" $lmac "*) continue ;;
+        esac
+        SEEN_MACS="$SEEN_MACS $lmac"
+
+        lhost=$(printf '%s' "${host:-*}" | tr 'A-Z' 'a-z')
+        oui=$(printf '%s' "$lmac" | cut -c1-8)
+        nibble2=$(printf '%s' "$lmac" | cut -c2)
+        rand_mac="false"
+        case "$nibble2" in
+            2|6|a|e) rand_mac="true" ;;
+        esac
+
+        band="LAN/Repeater"
+        if grep -qx "$lmac" "$TMP_24" 2>/dev/null; then
+            band="2.4G"
+        elif grep -qx "$lmac" "$TMP_5G" 2>/dev/null; then
+            band="5G"
+        fi
+
+        # 1. Hostname pattern match
+        profile=""
+        reason=""
+        case "$lhost" in
+            *kindle*|*kobo*|*ereader*) profile="kindle"; reason="Hostname" ;;
+            *jio*|*stb*|*tv*|*box*) profile="jio-stb"; reason="Hostname" ;;
+            *xiaomi*|*redmi*|*poco*|*android*|*iphone*|*ipad*) profile="mobile"; reason="Hostname" ;;
+            *desktop-*|*laptop-*|*pc*) profile="desktop"; reason="Hostname" ;;
+        esac
+
+        # 2. MAC OUI fallback (skip if locally-administered randomized MAC)
+        if [ -z "$profile" ] && [ "$rand_mac" = "false" ]; then
+            custom_oui=$(printf '%s' "$oui_raw" | sed -n "s/.*\"$oui\"[ \t]*:[ \t]*\"\([^\"]*\)\".*/\1/p" | head -n 1)
+            if [ -n "$custom_oui" ]; then
+                profile="$custom_oui"; reason="Custom OUI"
+            else
+                case "$oui" in
+                    00:fc:8b|34:d2:70|44:65:0d|50:dc:e7|68:37:e9|74:75:48|84:d6:d0|a0:02:dc|f0:27:2d|fc:65:de)
+                        profile="kindle"; reason="Amazon OUI" ;;
+                    04:cf:8c|28:6c:07|34:ce:00|64:b4:73|78:11:dc)
+                        profile="mobile"; reason="Xiaomi OUI" ;;
+                esac
+            fi
+        fi
+
+        # 3. Radio band fallback (prevent randomized-MAC phones on 2.4G from being tagged kindle)
+        if [ -z "$profile" ]; then
+            if [ "$rand_mac" = "true" ] && [ "$band" != "LAN/Repeater" ]; then
+                profile="mobile"; reason="$band Radio (Rand MAC)"
+            elif [ "$band" = "2.4G" ]; then
+                profile="kindle"; reason="2.4G Radio"
+            elif [ "$band" = "5G" ]; then
+                profile="mobile"; reason="5G Radio"
+            else
+                profile="desktop"; reason="LAN/Repeater"
+            fi
+        fi
+
+        # 4. Manual pin override from device-pins.json
+        pinned=$(printf '%s' "$pins_raw" | sed -n "s/.*\"$lmac\"[ \t]*:[ \t]*\"\([^\"]*\)\".*/\1/p" | head -n 1)
+        if [ -n "$pinned" ] && [ "$pinned" != "auto" ]; then
+            profile="$pinned"
+            reason="Pinned"
+        fi
+
+        [ "$first" -eq 0 ] && OUT_JSON="$OUT_JSON,"
+        first=0
+        OUT_JSON="$OUT_JSON{\"hostname\":\"${host:-*}\",\"mac\":\"$lmac\",\"ip\":\"$ip\",\"band\":\"$band\",\"randomizedMac\":$rand_mac,\"profile\":\"$profile\",\"detectionReason\":\"$reason\"}"
+    done < "$TMP_ROWS"
+    OUT_JSON="$OUT_JSON]"
+
+    printf '%s\n' "$OUT_JSON" > "$CACHE_FILE"
+    printf '%s\n' "$OUT_JSON"
+    rm -f "$TMP_24" "$TMP_5G" "$TMP_ROWS"
+}
+
+case "${1:-}" in
+    on) cmd_on ;;
+    off) cmd_off ;;
+    status) cmd_status ;;
+    rebuild) cmd_rebuild ;;
+    healthcheck) cmd_healthcheck ;;
+    rollback) cmd_rollback ;;
+    cert-gen) cmd_cert_gen ;;
+    enable-https) cmd_enable_https ;;
+    detect-bands) cmd_detect_bands ;;
+    *)
+        echo "Usage: netmonkey {on|off|status|rebuild|healthcheck|rollback|cert-gen|enable-https|detect-bands}"
+        exit 1
+        ;;
+esac
