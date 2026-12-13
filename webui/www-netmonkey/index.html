@@ -639,17 +639,49 @@
       });
     })();
 
+    let _pinBootstrap = null;
+    async function bootstrapPin(force) {
+      if (!force && _pinBootstrap) return _pinBootstrap;
+      _pinBootstrap = (async () => {
+        try {
+          const r = await fetch('/cgi-bin/pin.sh', { cache: 'no-store' });
+          if (r.ok) {
+            const d = await r.json();
+            if (d && d.ok && d.pin) {
+              const p = String(d.pin).trim();
+              const el = document.getElementById('pinInput');
+              if (el) el.value = p;
+              try { localStorage.setItem('nm_lan_pin', p); } catch (e) {}
+              return p;
+            }
+          }
+        } catch (e) {}
+        return '';
+      })();
+      return _pinBootstrap;
+    }
+
     async function apiFetch(url, opts = {}) {
-      opts.headers = Object.assign({}, apiHeaders(), opts.headers || {});
+      let headers = apiHeaders();
+      if (!headers['Authorization']) {
+        const autoPin = await bootstrapPin(false);
+        if (autoPin) headers['Authorization'] = 'Bearer ' + autoPin;
+      }
+      opts.headers = Object.assign({}, headers, opts.headers || {});
       const r = await fetch(url, opts);
       if (r.status === 403 && !opts._retried) {
+        opts._retried = true;
+        const freshPin = await bootstrapPin(true);
+        if (freshPin && ('Bearer ' + freshPin) !== opts.headers['Authorization']) {
+          opts.headers['Authorization'] = 'Bearer ' + freshPin;
+          return apiFetch(url, opts);
+        }
         const entered = prompt('Enter NetMonkey Router PIN (/etc/netmonkey/.pin):', '');
         if (entered !== null && entered.trim()) {
           const p = entered.trim();
           const el = document.getElementById('pinInput');
           if (el) el.value = p;
           try { localStorage.setItem('nm_lan_pin', p); } catch (e) {}
-          opts._retried = true;
           opts.headers['Authorization'] = 'Bearer ' + p;
           return apiFetch(url, opts);
         }
